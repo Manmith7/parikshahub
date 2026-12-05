@@ -1,0 +1,218 @@
+# ParikshaHub: the whole platform from a fresh clone.
+#
+#   docker compose up -d --build                     # everything
+#   docker compose up -d --scale <worker>=4          # more copies of a worker
+#   docker compose kill <service>                    # kill one component; the rest cope
+#   docker compose --profile test run --rm tests     # test suite
+#
+# Every default below is a local-development value. A deployment sets its own through .env
+# (see .env.example); nothing secret is committed.
+name: parikshahub
+
+x-node-env: &node-env
+  AMQP_URL: amqp://${RABBITMQ_USER:-ph}:${RABBITMQ_PASSWORD:-ph-dev}@rabbitmq:5672
+  REDIS_URL: redis://redis:6379
+  S3_ENDPOINT: http://s3:8333
+  S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:8333}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-ph-dev}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-ph-dev-secret}
+  JWKS_URL: http://gateway:8080/.well-known/jwks.json
+  ALLOW_CLOCK_CONTROL: ${ALLOW_CLOCK_CONTROL:-true}
+  ALLOW_FAULTS: ${ALLOW_FAULTS:-true}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+x-node: &node
+  image: parikshahub/app:local
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 30s
+  depends_on:
+    postgres: { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    s3: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+    start_period: 20s
+
+
+services:
+  # ---------------------------------------------------------------- infrastructure
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ph-dev-root}
+      PH_SERVICE_DB_PASSWORD: ${PH_SERVICE_DB_PASSWORD:-ph-dev-service}
+      PH_CHECKER_DB_PASSWORD: ${PH_CHECKER_DB_PASSWORD:-ph-dev-checker}
+    command: ["postgres", "-c", "max_connections=400", "-c", "shared_buffers=256MB", "-c", "synchronous_commit=on"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/10-service-databases.sh:/docker-entrypoint-initdb.d/10-service-databases.sh:ro
+    ports: ["55432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres && psql -U postgres -tAc \"select 1 from pg_database where datname='platform_test'\" | grep -q 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    restart: unless-stopped
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-ph}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-ph-dev}
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+    ports: ["15672:15672"] # management UI: watch queues drain
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  s3:
+    image: chrislusf/seaweedfs:latest
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/ph/entrypoint.sh"]
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-ph-dev}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-ph-dev-secret}
+    volumes:
+      - s3data:/data
+      - ./infra/s3/entrypoint.sh:/ph/entrypoint.sh:ro
+    ports: ["8333:8333"] # presigned URLs for photos, admit cards, sheet images
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz || wget -q -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -q 'HTTP/'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # ---------------------------------------------------------------- services
+  gateway:
+    <<: *node
+    build: { context: ., dockerfile: Dockerfile }
+    command: ["node", "services/gateway/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: gateway
+      DATABASE_URL: postgres://gateway:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/gateway
+      RABBITMQ_API_URL: http://rabbitmq:15672
+      RABBITMQ_API_USER: ${RABBITMQ_USER:-ph}
+      RABBITMQ_API_PASSWORD: ${RABBITMQ_PASSWORD:-ph-dev}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-demo-pass-2026}
+    ports: ["8080:8080"]
+
+  application:
+    <<: *node
+    command: ["node", "services/application/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: application
+      DATABASE_URL: postgres://application:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/application
+
+  payment:
+    <<: *node
+    command: ["node", "services/payment/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: payment
+      DATABASE_URL: postgres://payment:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/payment
+
+  allocation:
+    <<: *node
+    command: ["node", "services/allocation/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: allocation
+      DATABASE_URL: postgres://allocation:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/allocation
+
+  admitcard:
+    <<: *node
+    command: ["node", "services/admitcard/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: admitcard
+      DATABASE_URL: postgres://admitcard:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/admitcard
+
+  scan:
+    <<: *node
+    command: ["node", "services/scan/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: scan
+      DATABASE_URL: postgres://scan:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/scan
+
+  evaluation:
+    <<: *node
+    command: ["node", "services/evaluation/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: evaluation
+      DATABASE_URL: postgres://evaluation:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/evaluation
+
+  results:
+    <<: *node
+    command: ["node", "services/results/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: results
+      DATABASE_URL: postgres://results:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/results
+
+  notification:
+    <<: *node
+    command: ["node", "services/notification/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: notification
+      DATABASE_URL: postgres://notification:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/notification
+
+  lookup:
+    <<: *node
+    command: ["node", "services/lookup/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: lookup
+
+  # ---------------------------------------------------------------- tests (profile: test)
+  tests:
+    image: parikshahub/app:local
+    pull_policy: never
+    profiles: ["test"]
+    command: ["pnpm", "vitest", "run"]
+    user: root
+    depends_on:
+      gateway: { condition: service_healthy }
+    environment:
+      <<: *node-env
+      SERVICE_NAME: tests
+      GATEWAY_URL: http://gateway:8080
+      RABBITMQ_API_URL: http://rabbitmq:15672
+      RABBITMQ_API_USER: ${RABBITMQ_USER:-ph}
+      RABBITMQ_API_PASSWORD: ${RABBITMQ_PASSWORD:-ph-dev}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-demo-pass-2026}
+      PH_CHECKER_URL_TEMPLATE: postgres://ph_checker:${PH_CHECKER_DB_PASSWORD:-ph-dev-checker}@postgres:5432/{db}
+      TEST_DATABASE_URL: postgres://platform_test:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/platform_test
+
+volumes:
+  pgdata:
+  rabbitdata:
+  redisdata:
+  s3data:
