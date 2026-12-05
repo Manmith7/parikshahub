@@ -1,0 +1,17 @@
+packages:
+  - packages/*
+  - services/*
+  - apps/*
+  - tools/*
+
+# One version of each shared dependency across the monorepo.
+catalog:
+  zod: ^4.6.7
+  drizzle-orm: ^0.45.4
+  express: ^5.3.0
+  "@types/express": ^5.0.6
+  pg: ^8.23.1
+  "@types/pg": ^8.23.1
+
+allowBuilds:
+  esbuild: true
