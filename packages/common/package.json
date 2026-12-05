@@ -1,0 +1,27 @@
+{
+  "name": "@ph/common",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1184.0",
+    "@aws-sdk/s3-request-presigner": "^3.1184.0",
+    "@ph/contracts": "workspace:*",
+    "amqplib": "^2.4.3",
+    "drizzle-orm": "catalog:",
+    "express": "catalog:",
+    "ioredis": "^6.1.1",
+    "jose": "^6.2.19",
+    "pg": "catalog:",
+    "pino": "^10.4.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/express": "catalog:",
+    "@types/pg": "catalog:"
+  }
+}

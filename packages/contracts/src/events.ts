@@ -1,0 +1,107 @@
+import { z } from 'zod';
+import type { ServiceName } from './services.ts';
+
+/**
+ * Event catalogue. Each event type has numbered versions; each version has a schema.
+ *
+ * Versioning rules (docs/events.md):
+ * - Additive change (new optional field): same version. Readers ignore unknown fields.
+ * - Breaking change: a new version. During the migration window the producer publishes
+ *   every version listed in `publish` (built with `downcast`), each on its own routing key
+ *   `<type>.v<N>`. Old consumers read vN, new consumers read vN+1 and upcast older copies.
+ *   Every copy shares one eventId, so each consumer's inbox applies the event once.
+ */
+export interface EventDefinition<V extends Record<number, z.ZodType>, L extends number> {
+  producer: ServiceName | 'any';
+  description: string;
+  versions: V;
+  latest: L;
+  /** Versions currently published. */
+  publish: readonly (keyof V & number)[];
+  /** upcast[n] turns a vN payload into vN+1. */
+  upcast?: Partial<Record<number, (payload: never) => unknown>>;
+  /** downcast[n] turns a vN payload into vN-1. */
+  downcast?: Partial<Record<number, (payload: never) => unknown>>;
+}
+
+export function defineEvent<const V extends Record<number, z.ZodType>, const L extends keyof V & number>(
+  def: EventDefinition<V, L>,
+): EventDefinition<V, L> {
+  return def;
+}
+
+export const EVENTS = {
+  'platform.ping': defineEvent({
+    producer: 'gateway',
+    description: 'Self-test broadcast: every subscribed service records it, proving outbox → broker → inbox and tracing.',
+    versions: {
+      1: z.object({ note: z.string(), requestedBy: z.string() }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'ops.alert': defineEvent({
+    producer: 'any',
+    description: 'Something needs a person: a message went to a dead-letter queue, a gate failed, a vendor is down.',
+    versions: {
+      1: z.object({
+        severity: z.enum(['info', 'warning', 'critical']),
+        source: z.string(),
+        code: z.string(),
+        message: z.string(),
+        details: z.record(z.string(), z.unknown()).optional(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+};
+
+export type EventType = keyof typeof EVENTS;
+type Def<E extends EventType> = (typeof EVENTS)[E];
+export type EventVersion<E extends EventType> = keyof Def<E>['versions'] & number;
+export type PayloadOf<E extends EventType, V extends EventVersion<E> = Def<E>['latest']> = z.output<
+  Def<E>['versions'][V]
+>;
+
+export function isEventType(type: string): type is EventType {
+  return Object.hasOwn(EVENTS, type);
+}
+
+export function eventDefinition(type: EventType): EventDefinition<Record<number, z.ZodType>, number> {
+  return EVENTS[type] as unknown as EventDefinition<Record<number, z.ZodType>, number>;
+}
+
+export function knownVersions(type: EventType): number[] {
+  return Object.keys(eventDefinition(type).versions)
+    .map(Number)
+    .sort((a, b) => a - b);
+}
+
+export function routingKey(type: string, version: number): string {
+  return `${type}.v${version}`;
+}
+
+/** Validate a payload against one version's schema. Throws a ZodError on mismatch. */
+export function parsePayload(type: EventType, version: number, payload: unknown): unknown {
+  const schema = eventDefinition(type).versions[version];
+  if (!schema) throw new Error(`Unknown version ${version} of ${type}`);
+  return schema.parse(payload);
+}
+
+/** Convert a payload between versions, one step at a time, with the registered casters. */
+export function convertPayload(type: EventType, payload: unknown, from: number, to: number): unknown {
+  const def = eventDefinition(type);
+  let current = payload;
+  for (let v = from; v < to; v++) {
+    const up = def.upcast?.[v];
+    if (!up) throw new Error(`No upcaster ${type} v${v} → v${v + 1}`);
+    current = (up as (p: unknown) => unknown)(current);
+  }
+  for (let v = from; v > to; v--) {
+    const down = def.downcast?.[v];
+    if (!down) throw new Error(`No downcaster ${type} v${v} → v${v - 1}`);
+    current = (down as (p: unknown) => unknown)(current);
+  }
+  return current;
+}
