@@ -136,7 +136,9 @@ From the latest scenario runs (seed 42):
 | Peak 1,500/s | ≈ 770 | — | 10.4 ms | — | — | 0 |
 | Peak 3,000/s, 2 lookup replicas | 1,538 | 0.5 ms | 12.1 ms | 88.1 ms | 351 ms | 0 |
 | Target 5,000/s | ≈ 2,300 achieved | | | | | 0 |
-LOAD_SCORING_DOWN
+| Peak 1,500/s with `evaluation`, `scoring-worker` and `results` stopped | 775 | 0.6 ms | 12.5 ms | 77.9 ms | 496 ms | 0 (92,954 requests, 100% checks passed) |
+
+The last row shows result lookups do not depend on the scoring or results services: they are served from the Redis read model through the gateway.
 
 At 3,000/s the CPU use was:
 

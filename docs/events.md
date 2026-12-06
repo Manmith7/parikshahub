@@ -130,7 +130,7 @@ v2 replaced the boolean `urgent` with `priority: 'URGENT' | 'NORMAL'`. This is a
    - each consumer applied each event exactly once;
    - nothing went to a DLQ;
    - the v2 copies wait in `scan…v2` for scan's upgrade.
-5. **Upgrade a consumer.** Remove the pin (`docker compose up -d scan`). It reads both queues, drains the waiting v2 copies, and its inbox skips the ones it already applied through v1.
+5. **Upgrade a consumer.** Remove the pin (`docker compose up -d scan`). It reads both queues, drains the waiting v2 copies, and its inbox skips the ones it already applied through v1. In the run recorded in solution.md, scan's 18 waiting v2 copies drained this way with 0 dead letters.
 6. **Close the window.** When no process is pinned to v1, set `publish: [2]`. Keep the v1 schema and its upcaster so history can still be replayed.
 
 ---
