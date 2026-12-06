@@ -1,0 +1,72 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+export interface GatewayOrder {
+  id: string;
+  receipt: string;
+  amount: number;
+  status: 'created' | 'paid' | 'cancelled';
+  paymentId: string | null;
+}
+
+export type CreateResult = { ok: true; order: GatewayOrder } | { ok: false; reason: 'timeout' | 'error'; detail: string };
+
+export interface GatewayClient {
+  /** Idempotent on the receipt (our order id): retrying never creates a second gateway order. */
+  createOrder(receipt: string, amountPaise: number): Promise<CreateResult>;
+  findByReceipt(receipt: string): Promise<GatewayOrder | null>;
+  /** 'cancelled' guarantees the order can no longer be captured. */
+  cancel(gatewayOrderId: string): Promise<{ outcome: 'cancelled' } | { outcome: 'already_paid'; paymentId: string }>;
+  verifySignature(rawBody: Buffer, signature: string | undefined): boolean;
+}
+
+export function createGatewayClient(cfg: {
+  baseUrl: string;
+  notifyUrl: string;
+  secret: string;
+  createTimeoutMs: number;
+}): GatewayClient {
+  const call = async (path: string, init: RequestInit = {}, timeoutMs = 5_000) =>
+    fetch(`${cfg.baseUrl}${path}`, {
+      ...init,
+      headers: { 'content-type': 'application/json', ...(init.headers ?? {}) },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+  return {
+    async createOrder(receipt, amountPaise) {
+      try {
+        const r = await call(
+          '/orders',
+          { method: 'POST', body: JSON.stringify({ receipt, amount: amountPaise, notifyUrl: cfg.notifyUrl }) },
+          cfg.createTimeoutMs,
+        );
+        if (!r.ok) return { ok: false, reason: 'error', detail: `HTTP ${r.status}` };
+        return { ok: true, order: (await r.json()) as GatewayOrder };
+      } catch (err) {
+        const name = (err as Error).name;
+        return { ok: false, reason: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'error', detail: (err as Error).message };
+      }
+    },
+    async findByReceipt(receipt) {
+      const r = await call(`/orders?receipt=${encodeURIComponent(receipt)}`);
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error(`gateway status query failed: HTTP ${r.status}`);
+      return (await r.json()) as GatewayOrder;
+    },
+    async cancel(gatewayOrderId) {
+      const r = await call(`/orders/${encodeURIComponent(gatewayOrderId)}/cancel`, { method: 'POST' });
+      if (r.status === 409) {
+        const body = (await r.json()) as { paymentId: string };
+        return { outcome: 'already_paid', paymentId: body.paymentId };
+      }
+      if (!r.ok) throw new Error(`gateway cancel failed: HTTP ${r.status}`);
+      return { outcome: 'cancelled' };
+    },
+    verifySignature(rawBody, signature) {
+      if (!signature) return false;
+      const expected = Buffer.from(createHmac('sha256', cfg.secret).update(rawBody).digest('hex'));
+      const given = Buffer.from(signature);
+      return expected.length === given.length && timingSafeEqual(expected, given);
+    },
+  };
+}
