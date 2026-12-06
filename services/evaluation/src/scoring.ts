@@ -71,6 +71,7 @@ export async function scoreChunk(svc: ServiceContext, runId: string, chunkNo: nu
   if (!run || run.status !== 'RUNNING') return 'run-not-running';
   const [chunk] = await db.select().from(scoringChunks).where(and(eq(scoringChunks.runId, runId), eq(scoringChunks.chunkNo, chunkNo)));
   if (!chunk || chunk.doneAt) return 'chunk-done';
+  await db.update(scoringChunks).set({ attempts: sql`${scoringChunks.attempts} + 1` }).where(and(eq(scoringChunks.runId, runId), eq(scoringChunks.chunkNo, chunkNo)));
   const [key] = await db.select().from(answerKeys).where(eq(answerKeys.id, run.keyId));
   const entries = key!.entries as KeyEntry[];
   const rows = await db.select().from(responses).where(and(eq(responses.examId, run.examId), inArray(responses.sheetId, chunk.sheetIds)));

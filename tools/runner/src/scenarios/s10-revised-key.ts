@@ -41,7 +41,7 @@ interface Explanation {
 }
 
 /** The runner's own scoring, written independently of the evaluation service (+4/−1/0 quarters). */
-function oracleQuarters(marks: readonly (readonly Option[])[], key: string, dropped: readonly number[] = []): number {
+export function oracleQuarters(marks: readonly (readonly Option[])[], key: string, dropped: readonly number[] = []): number {
   let q = 0;
   marks.forEach((m, i) => {
     if (dropped.includes(i + 1)) q += 4;

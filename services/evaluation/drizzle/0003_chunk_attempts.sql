@@ -1,0 +1,1 @@
+ALTER TABLE "scoring_chunks" ADD COLUMN "attempts" integer DEFAULT 0 NOT NULL;

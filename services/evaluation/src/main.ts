@@ -113,10 +113,12 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
     const examId = String(req.params.examId);
     const body = parseInput(keyBody, req.body);
     if (body.fault && !svc.config.ALLOW_FAULTS) throw badRequest('Fault injection is disabled (ALLOW_FAULTS=false)');
-    const out = await db.transaction((tx) =>
-      publishKey(tx, { examId, shift: body.shift, stage: body.stage, entries: toEntries(body), reason: body.reason, createdBy: principalOf(res).sub }),
-    );
-    if (body.fault) await svc.redis.set(crashKey(out.runId, body.fault.crashOnChunk), '1', 'EX', 3600);
+    const out = await db.transaction(async (tx) => {
+      const r = await publishKey(tx, { examId, shift: body.shift, stage: body.stage, entries: toEntries(body), reason: body.reason, createdBy: principalOf(res).sub });
+      // Armed before commit: the chunk jobs only become visible once the transaction commits.
+      if (body.fault) await svc.redis.set(crashKey(r.runId, body.fault.crashOnChunk), '1', 'EX', 3600);
+      return r;
+    });
     res.status(201).json(out);
   });
 

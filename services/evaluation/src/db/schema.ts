@@ -66,6 +66,8 @@ export const scoringChunks = pgTable(
     runId: uuid('run_id').notNull(),
     chunkNo: integer('chunk_no').notNull(),
     sheetIds: text('sheet_ids').array().notNull(),
+    /** Times a worker started this chunk: more than 1 means a worker died or a job was redelivered. */
+    attempts: integer('attempts').notNull().default(0),
     doneAt: timestamp('done_at', { withTimezone: true }),
   },
   (t) => [primaryKey({ columns: [t.runId, t.chunkNo] })],
