@@ -250,3 +250,64 @@ export async function checkInvariant8(_sys: System, examId: string): Promise<Inv
     detail: `${by.READY ?? 0} ready, ${by.PENDING ?? 0} pending, ${by.SUPERSEDED ?? 0} superseded; ${keys.size} PDFs stored, ${sample.length} checksums verified`,
   };
 }
+
+/**
+ * Invariant 4: no answer sheet is lost or scored twice. Every sheet named by a completed
+ * batch exists once with the manifest's checksum and its image in the object store; at most
+ * one accepted sheet per candidate; exactly one sheet_accepted event per accepted sheet;
+ * evaluation holds each accepted sheet once and nothing else; no sheet scored twice in a run.
+ */
+export async function checkInvariant4(_sys: System, examId: string): Promise<InvariantReport> {
+  const name = '4 (no sheet lost or scored twice)';
+  const scan = checkerDb('scan');
+  const total = await scan.query<{ n: number }>(`select count(*)::int n from sheets where exam_id = $1`, [examId]);
+  if (total.rows[0]!.n === 0) return { invariant: name, ok: true, detail: 'no sheets for this exam' };
+
+  const lost = await scan.query(
+    `select b.batch_id, l.sheet_id from batches b
+       join batch_sheets l on l.exam_id = b.exam_id and l.batch_id = b.batch_id
+       left join sheets s on s.exam_id = l.exam_id and s.sheet_id = l.sheet_id and s.sha256 = l.sha256
+      where b.exam_id = $1 and b.status = 'COMPLETE' and s.sheet_id is null`,
+    [examId],
+  );
+  invariant(lost.rowCount === 0, `${lost.rowCount} sheets of completed batches are missing, e.g. ${JSON.stringify(lost.rows.slice(0, 3))}`);
+
+  const doubleAccepted = await scan.query(
+    `select candidate_id, count(*)::int n from sheets where exam_id = $1 and status = 'ACCEPTED' group by 1 having count(*) > 1`,
+    [examId],
+  );
+  invariant(doubleAccepted.rowCount === 0, `candidates with two accepted sheets: ${JSON.stringify(doubleAccepted.rows.slice(0, 3))}`);
+
+  const images = await scan.query<{ image_key: string }>(`select distinct image_key from sheets where exam_id = $1`, [examId]);
+  const stored = await listKeys('sheets', `${examId}/`);
+  const missingImages = images.rows.filter((r) => !stored.has(r.image_key));
+  invariant(missingImages.length === 0, `${missingImages.length} sheet images missing from the object store`);
+
+  const events = await scan.query<{ aggregate_id: string; n: number }>(
+    `select aggregate_id, count(distinct event_id)::int n from outbox where exam_id = $1 and type = 'scan.sheet_accepted' group by 1`,
+    [examId],
+  );
+  const accepted = await scan.query<{ sheet_id: string }>(`select sheet_id from sheets where exam_id = $1 and status = 'ACCEPTED'`, [examId]);
+  const acceptedSet = new Set(accepted.rows.map((r) => r.sheet_id));
+  for (const e of events.rows) {
+    invariant(e.n === 1, `sheet ${e.aggregate_id} was accepted ${e.n} times`);
+    invariant(acceptedSet.has(e.aggregate_id), `sheet ${e.aggregate_id} was announced but is not accepted`);
+  }
+  invariant(events.rowCount === acceptedSet.size, `${acceptedSet.size} accepted sheets but ${events.rowCount} announcements`);
+
+  let evalDetail = '';
+  const evalDb = checkerDb('evaluation');
+  const hasResponses = await evalDb.query(`select to_regclass('public.responses') is not null ok`);
+  if (hasResponses.rows[0].ok) {
+    const responses = await evalDb.query<{ sheet_id: string }>(`select sheet_id from responses where exam_id = $1`, [examId]);
+    const extra = responses.rows.filter((r) => !acceptedSet.has(r.sheet_id));
+    invariant(extra.length === 0, `${extra.length} sheets are in evaluation but not accepted by scan`);
+    const doubleScored = await evalDb.query(
+      `select run_id, sheet_id, count(*)::int n from sheet_scores where exam_id = $1 group by 1, 2 having count(*) > 1`,
+      [examId],
+    );
+    invariant(doubleScored.rowCount === 0, `sheets scored twice in one run: ${JSON.stringify(doubleScored.rows.slice(0, 3))}`);
+    evalDetail = `; ${responses.rowCount} in evaluation`;
+  }
+  return { invariant: name, ok: true, detail: `${total.rows[0]!.n} sheets, ${acceptedSet.size} accepted, ${stored.size} images stored${evalDetail}` };
+}

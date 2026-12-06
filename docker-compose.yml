@@ -207,6 +207,18 @@ services:
       SERVICE_NAME: scan
       DATABASE_URL: postgres://scan:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/scan
 
+  scan-worker:
+    <<: *node
+    command: ["node", "services/scan/src/main.ts"]
+    deploy: { replicas: 2 }
+    environment:
+      <<: *node-env
+      SERVICE_NAME: scan
+      ROLE: worker
+      WORKER_QUEUES: scan.read
+      PREFETCH: "8"
+      DATABASE_URL: postgres://scan:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/scan
+
   evaluation:
     <<: *node
     command: ["node", "services/evaluation/src/main.ts"]

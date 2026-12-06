@@ -1,0 +1,13 @@
+{
+  "name": "@ph/sim-scanning-hub",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/hub.ts"
+  },
+  "scripts": { "start": "node src/cli.ts" },
+  "dependencies": {
+    "@ph/omr": "workspace:*"
+  }
+}

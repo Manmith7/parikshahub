@@ -1,4 +1,6 @@
+import { OPTIONS, type Option, QUESTIONS } from '@ph/omr';
 import { DISTRICTS, applicationBody } from './fixtures.ts';
+import { env } from './env.ts';
 import { expectStatus } from './http.ts';
 import type { System } from './system.ts';
 import { invariant, seededUuid, waitFor } from './util.ts';
@@ -175,4 +177,103 @@ export async function releaseCards(sys: System, examId: string, fault?: { crashA
     202,
   );
   return r.created;
+}
+
+// ------------------------------------------------------------------ scanning
+
+export interface RosterRow {
+  rollNumber: string;
+  centreId: string;
+  district: string;
+  shift: number;
+  seatNo: number;
+}
+
+export async function hubToken(sys: System, hub: number): Promise<string> {
+  const res = await sys.api<{ token: string }>('POST', '/api/auth/login', {
+    body: { email: `hub${String(hub).padStart(2, '0')}@parikshahub.test`, password: env.demoPassword },
+  });
+  return expectStatus(res, 200).token;
+}
+
+/** Wait until scan's roster has every seat holder, then return it (optionally one shift). */
+export async function scanRoster(sys: System, examId: string, expected: number, shift?: number): Promise<RosterRow[]> {
+  const token = await sys.admin();
+  await waitFor(`scan roster has ${expected} candidates`, async () => {
+    const r = await sys.api<RosterRow[]>('GET', `/api/scan/hub/exams/${examId}/roster`, { token, timeoutMs: 60_000 });
+    return r.status === 200 && r.body.length === expected;
+  }, { timeoutMs: 300_000, intervalMs: 2_000 });
+  const r = await sys.api<RosterRow[]>('GET', `/api/scan/hub/exams/${examId}/roster${shift ? `?shift=${shift}` : ''}`, { token, timeoutMs: 60_000 });
+  return expectStatus(r, 200);
+}
+
+/** Centre devices mark candidates PRESENT (one attendance batch per centre and shift). */
+export async function markAttendance(
+  sys: System,
+  examId: string,
+  rows: readonly RosterRow[],
+  status: (r: RosterRow) => 'PRESENT' | 'ABSENT' = () => 'PRESENT',
+  deviceSeq = 1,
+): Promise<void> {
+  const token = await sys.admin();
+  const byPlace = new Map<string, RosterRow[]>();
+  for (const r of rows) {
+    const k = `${r.centreId}|${r.shift}`;
+    byPlace.set(k, [...(byPlace.get(k) ?? []), r]);
+  }
+  const markedAt = new Date().toISOString();
+  const places = [...byPlace.values()];
+  let next = 0;
+  const worker = async () => {
+    while (next < places.length) {
+      const group = places[next++]!;
+      expectStatus(
+        await sys.api('POST', `/api/scan/attendance/exams/${examId}`, {
+          token,
+          body: { centreId: group[0]!.centreId, shift: group[0]!.shift, deviceSeq, marks: group.map((r) => ({ rollNumber: r.rollNumber, status: status(r), markedAt })) },
+        }),
+        200,
+        201,
+      );
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
+}
+
+export interface ScanSummary {
+  sheets: number;
+  byStatus: Record<string, number>;
+  duplicateUploads: number;
+  batches: Record<string, number>;
+}
+
+export async function scanSummary(sys: System, examId: string): Promise<ScanSummary> {
+  return expectStatus(await sys.api<ScanSummary>('GET', `/api/scan/admin/exams/${examId}/scan/summary`, { token: await sys.admin() }), 200);
+}
+
+export const sheetIdOf = (r: RosterRow) => `${r.centreId}-${r.shift}-${r.seatNo}`;
+
+/**
+ * What each candidate marks: a seeded "ability" decides how often they agree with the true
+ * answers; otherwise a random option or a blank. Returned per roll number.
+ */
+export function candidateMarks(random: () => number, truth: string, rolls: readonly string[]): Map<string, Option[][]> {
+  const out = new Map<string, Option[][]>();
+  for (const roll of rolls) {
+    const ability = 0.3 + random() * 0.6;
+    out.set(
+      roll,
+      [...truth].map((t) => {
+        const u = random();
+        if (u < 0.06) return [];
+        if (u < 0.06 + ability) return [t as Option];
+        return [OPTIONS[Math.floor(random() * 4)]!];
+      }),
+    );
+  }
+  return out;
+}
+
+export function randomKey(random: () => number): string {
+  return Array.from({ length: QUESTIONS }, () => OPTIONS[Math.floor(random() * 4)]!).join('');
 }

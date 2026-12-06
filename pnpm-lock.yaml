@@ -274,6 +274,16 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
 
+  packages/omr:
+    dependencies:
+      pngjs:
+        specifier: ^7.0.0
+        version: 7.0.0
+    devDependencies:
+      '@types/pngjs':
+        specifier: ^6.0.5
+        version: 6.0.5
+
   services/admitcard:
     dependencies:
       '@ph/common':
@@ -492,6 +502,9 @@ importers:
       '@ph/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@ph/omr':
+        specifier: workspace:*
+        version: link:../../packages/omr
       drizzle-orm:
         specifier: 'catalog:'
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
@@ -519,11 +532,23 @@ importers:
         specifier: 'catalog:'
         version: 5.0.6
 
+  simulators/scanning-hub:
+    dependencies:
+      '@ph/omr':
+        specifier: workspace:*
+        version: link:../../packages/omr
+
   tools/runner:
     dependencies:
       '@aws-sdk/client-s3':
         specifier: ^3.1184.0
         version: 3.1184.0
+      '@ph/omr':
+        specifier: workspace:*
+        version: link:../../packages/omr
+      '@ph/sim-scanning-hub':
+        specifier: workspace:*
+        version: link:../../simulators/scanning-hub
       fast-check:
         specifier: ^4.11.0
         version: 4.11.0
@@ -1256,6 +1281,9 @@ packages:
 
   '@types/pg@8.23.1':
     resolution: {integrity: sha512-fKVHpikPdg4GKks3JuLEhvwSyvwzF23hnabPy6DD8ljVbC7+6J5dQzdv4arV6jqq57djnMgs1HKBxX4P8aBI3A==}
+
+  '@types/pngjs@6.0.5':
+    resolution: {integrity: sha512-0k5eKfrA83JOZPppLtS2C7OUtyNAl2wKNxfyYl9Q5g9lPkgBl/9hNyAu6HuEH2J4XmIv2znEpkDd0SaZVxW6iQ==}
 
   '@types/qrcode@1.5.6':
     resolution: {integrity: sha512-te7NQcV2BOvdj2b1hCAHzAoMNuj65kNBMz0KBaxM6c3VGBOhU0dURQKOtH8CFNI/dsKkwlv32p26qYQTWoB5bw==}
@@ -2019,6 +2047,10 @@ packages:
   pngjs@5.0.0:
     resolution: {integrity: sha512-40QW5YalBNfQo5yRYmiw7Yz6TKKVr3h6970B2YE+3fQpsWcrbj1PzJgxeJ19DRQjhMbKPIuMY8rFaXc8moolVw==}
     engines: {node: '>=10.13.0'}
+
+  pngjs@7.0.0:
+    resolution: {integrity: sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==}
+    engines: {node: '>=14.19.0'}
 
   postcss@8.5.34:
     resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
@@ -2928,6 +2960,10 @@ snapshots:
       pg-protocol: 1.16.1
       pg-types: 2.2.0
 
+  '@types/pngjs@6.0.5':
+    dependencies:
+      '@types/node': 26.6.11
+
   '@types/qrcode@1.5.6':
     dependencies:
       '@types/node': 26.6.11
@@ -3554,6 +3590,8 @@ snapshots:
       thread-stream: 4.2.1
 
   pngjs@5.0.0: {}
+
+  pngjs@7.0.0: {}
 
   postcss@8.5.34:
     dependencies:

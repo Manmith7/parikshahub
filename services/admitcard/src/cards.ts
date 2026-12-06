@@ -1,7 +1,10 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { BUCKETS, type JobInput, type ServiceContext, type Tx, emitEvent, emitEvents, enqueueJobs, logger, requireDb, uuidv7 } from '@ph/common';
+import { rollNumber } from '@ph/contracts';
 import { cards } from './db/schema.ts';
+
+export { rollNumber };
 import { renderCardPdf } from './render.ts';
 
 export const BULK_CHUNK = 200;
@@ -144,10 +147,6 @@ interface CardInputs {
 
 export function crashKey(examId: string): string {
   return `fault:admitcard:crash-after:${examId}`;
-}
-
-export function rollNumber(candidateId: string): string {
-  return `PH${BigInt(`0x${candidateId.replace(/-/g, '').slice(0, 12)}`).toString().padStart(15, '0').slice(-10)}`;
 }
 
 /**

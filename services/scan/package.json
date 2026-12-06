@@ -10,6 +10,7 @@
   "dependencies": {
     "@ph/common": "workspace:*",
     "@ph/contracts": "workspace:*",
+    "@ph/omr": "workspace:*",
     "drizzle-orm": "catalog:",
     "express": "catalog:",
     "zod": "catalog:"

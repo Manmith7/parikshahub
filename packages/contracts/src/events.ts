@@ -155,6 +155,61 @@ export const EVENTS = {
     latest: 1,
     publish: [1],
   }),
+  'scan.sheet_accepted': defineEvent({
+    producer: 'scan',
+    description:
+      'An answer sheet was read (or reviewed by a person), matched to a seated candidate who was present, and accepted for scoring. Once per sheet.',
+    versions: {
+      1: z.object({
+        sheetId: z.string(),
+        candidateId: z.string().uuid(),
+        rollNumber: z.string(),
+        centreId: z.string(),
+        shift: z.number().int().min(1).max(3),
+        /** 150 chars: A-D, '-' blank, '*' more than one mark. */
+        answers: z.string().length(150),
+        /** Claim check: the image itself stays in the object store. */
+        imageKey: z.string(),
+        imageSha256: z.string(),
+        reviewed: z.boolean(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'evaluation.scoring_run_completed': defineEvent({
+    producer: 'evaluation',
+    description: 'Every accepted sheet of a shift was scored against one answer-key version.',
+    versions: {
+      1: z.object({
+        runId: z.string().uuid(),
+        shift: z.number().int(),
+        keyVersion: z.number().int().positive(),
+        keyStage: z.enum(['PROVISIONAL', 'FINAL']),
+        sheets: z.number().int().nonnegative(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'evaluation.normalisation_computed': defineEvent({
+    producer: 'evaluation',
+    description: 'A new normalisation version over the latest scoring run of every shift. The marks file is in the object store (claim check).',
+    versions: {
+      1: z.object({
+        versionId: z.string().uuid(),
+        versionNo: z.number().int().positive(),
+        runIds: z.array(z.string().uuid()),
+        objectKey: z.string(),
+        sha256: z.string(),
+        count: z.number().int().nonnegative(),
+        allFinal: z.boolean(),
+        reason: z.string(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
   'platform.ping': defineEvent({
     producer: 'gateway',
     description: 'Self-test broadcast: every subscribed service records it, proving outbox → broker → inbox and tracing.',

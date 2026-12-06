@@ -58,13 +58,19 @@ const extra = loadExtraConfig(
   }),
 );
 
-/** Demo staff accounts (fictional, .test domain). Departments and hubs are added with their phases. */
-const DEMO_STAFF: { email: string; role: Role; displayName: string }[] = [
+/** Demo staff accounts (fictional, .test domain), one per role, plus a scanning hub per district. */
+const DEMO_STAFF: { email: string; role: Role; displayName: string; hubId?: string; centreId?: string }[] = [
   { email: 'admin@parikshahub.test', role: 'admin', displayName: 'Controller of Examinations (demo)' },
   { email: 'finance@parikshahub.test', role: 'finance', displayName: 'Finance Officer (demo)' },
   { email: 'expert@parikshahub.test', role: 'expert', displayName: 'Subject Expert (demo)' },
   { email: 'reviewer@parikshahub.test', role: 'reviewer', displayName: 'Sheet Reviewer (demo)' },
   { email: 'helpdesk@parikshahub.test', role: 'helpdesk', displayName: 'Candidate Helpdesk (demo)' },
+  { email: 'centre@parikshahub.test', role: 'centre', displayName: 'Centre Superintendent (demo)', centreId: 'D01-C01' },
+  // One scanning hub per district: hub01..hub30 (hubId H01..H30).
+  ...Array.from({ length: 30 }, (_, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    return { email: `hub${n}@parikshahub.test`, role: 'hub' as const, displayName: `Scanning Hub, District D${n} (demo)`, hubId: `H${n}` };
+  }),
 ];
 
 let keyRing: KeyRing;
@@ -80,6 +86,8 @@ async function seedDemoStaff(svc: ServiceContext): Promise<void> {
         passwordHash: await hashPassword(extra.DEMO_PASSWORD),
         role: staff.role,
         displayName: staff.displayName,
+        hubId: staff.hubId ?? null,
+        centreId: staff.centreId ?? null,
       })
       .onConflictDoNothing({ target: users.email });
   }
