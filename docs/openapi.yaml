@@ -1,0 +1,3540 @@
+openapi: 3.1.0
+info:
+  title: ParikshaHub public API
+  version: 1.0.0
+  summary: Every public HTTP endpoint of ParikshaHub, as reached through the gateway.
+  description: |
+    ParikshaHub is one public gateway in front of a set of services. This document lists
+    every route those services expose to the outside, by its public path.
+
+    **Routing.** The gateway (`services/gateway`) answers `/api/auth/*`, `/api/admin/*`,
+    `/.well-known/jwks.json`, `/healthz` and `/readyz` itself. Any other `/api/<service>/<rest>`
+    is streamed to service `<service>` at path `/<rest>` (`services/gateway/src/proxy.ts`).
+    So `POST /exams/{examId}/fee/checkout` in the payment service is public as
+    `POST /api/payment/exams/{examId}/fee/checkout`. Paths that start with
+    `/api/<service>/internal` get 404, and so does an unknown `<service>` (`not_found`, "Unknown service ...").
+    If a service cannot be reached, the gateway answers `502 {"error":"bad_gateway"}`.
+    Each service's `/healthz` and `/readyz` are also forwarded (`/api/<service>/healthz`), with the
+    same body as the gateway's own ones documented below.
+
+    **Authentication.** `POST /api/auth/login` (or `/api/auth/signup` for candidates) returns a JWT
+    signed by the gateway with **EdDSA (Ed25519)**, `iss` = `aud` = `parikshahub`, valid for 12 hours.
+    The public keys are at `GET /.well-known/jwks.json`. Every service verifies the token itself
+    against that JWKS. Send it as `Authorization: Bearer <token>`. A request with a missing or
+    malformed token, or one that does not verify, gets 401 `unauthorized`, **even on public endpoints**
+    (the bearer token is checked before routing whenever the header is present).
+
+    **Roles** (`packages/common/src/auth.ts`): `candidate`, `admin`, `finance`, `expert`, `reviewer`,
+    `helpdesk`, `department`, `hub`, `centre`. Each operation lists the roles it accepts in
+    `x-roles`. A token with another role gets 403 `forbidden` ("Requires role: ...").
+    Candidate endpoints always act on the caller's own records (`sub` of the token).
+
+    **Errors.** Every error body is `{"error": <code>, "message": <text>, "details"?: <any>}`
+    (`packages/common/src/http.ts`). Common codes: `validation_failed` (400, `details` lists
+    `{path, message}` issues), `bad_json` (400), `bad_request` (400), `unauthorized` (401),
+    `forbidden` (403), `not_found` (404, also "No such route"), `conflict` (409),
+    `internal` (500). Some endpoints use their own codes; each one is listed under its operation.
+
+    **Tracing.** Every response carries `x-trace-id`. A caller may send `traceparent` or
+    `x-trace-id` to continue its own trace.
+
+    **Money** is always in paise (integer). Sums computed in SQL as `bigint` (`totalPaise`) are
+    returned as decimal strings.
+
+    **Department delivery** (selection lists pushed to recruiting departments, and their pull feed)
+    is **designed, not implemented in this submission**. It appears here only as
+    `GET /api/results/departments/me/feed` and the `departmentSelectionChanged` webhook, both
+    marked `x-status: planned`.
+servers:
+  - url: http://localhost:8080
+    description: Local docker compose (gateway)
+security:
+  - bearerAuth: []
+tags:
+  - name: gateway
+    description: Identity, signing keys and operations endpoints served by the gateway itself.
+  - name: application
+    description: Candidate applications and photos.
+  - name: payment
+    description: Exam fee and objection fee orders, the gateway callback, refunds and the ledger.
+  - name: allocation
+    description: Centres, seats, allocation runs and seat assignments.
+  - name: admitcard
+    description: Admit card release, rendering progress, downloads and public QR verification.
+  - name: scan
+    description: Scanning hub batches and sheet uploads, attendance, human review, shift closure.
+  - name: evaluation
+    description: Answer keys, scoring runs, normalisation, objections and mark explanations.
+  - name: results
+    description: Publication gate, result revisions and merit lists (staff only).
+  - name: notification
+    description: Operational alerts, vendor delivery receipts and result-day notification status.
+  - name: lookup
+    description: Public read models served from Redis (result lookup, admit card status).
+
+paths:
+  # ------------------------------------------------------------------ gateway
+  /.well-known/jwks.json:
+    get:
+      tags: [gateway]
+      operationId: getJwks
+      summary: Public keys that verify ParikshaHub access tokens.
+      description: JSON Web Key Set of the gateway's Ed25519 signing keys (`alg` EdDSA). Cached for 5 minutes (`cache-control public, max-age=300`).
+      security: []
+      x-roles: []
+      responses:
+        '200':
+          description: The key set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Jwks'
+
+  /healthz:
+    get:
+      tags: [gateway]
+      operationId: getHealth
+      summary: Liveness of the gateway (also forwarded as /api/<service>/healthz).
+      security: []
+      x-roles: []
+      responses:
+        '200':
+          description: The process is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, service, role]
+                properties:
+                  ok: { type: boolean, const: true }
+                  service: { type: string, examples: [gateway] }
+                  role: { type: string, enum: [api, worker] }
+
+  /readyz:
+    get:
+      tags: [gateway]
+      operationId: getReadiness
+      summary: Readiness of the gateway (Redis and database reachable); also /api/<service>/readyz.
+      security: []
+      x-roles: []
+      responses:
+        '200':
+          description: Ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ready: { type: boolean, const: true }
+        '503':
+          description: A dependency is down.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ready: { type: boolean, const: false }
+                  error: { type: string }
+
+  /api/auth/login:
+    post:
+      tags: [gateway]
+      operationId: login
+      summary: Log in with email and password and get an access token.
+      description: Works for every role. Limited to 10 attempts per email per minute.
+      security: []
+      x-roles: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, description: 'Trimmed and lower-cased.' }
+                password: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: Logged in.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: '`unauthorized`: wrong email or password.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/signup:
+    post:
+      tags: [gateway]
+      operationId: signup
+      summary: Create a candidate account and get an access token.
+      description: Always creates a `candidate`. Limited to 20 sign-ups per client IP per minute.
+      security: []
+      x-roles: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, name]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8, maxLength: 200 }
+                name: { type: string, minLength: 2, maxLength: 120 }
+      responses:
+        '201':
+          description: Account created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: '`conflict`: an account with this email already exists.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/me:
+    get:
+      tags: [gateway]
+      operationId: getMe
+      summary: The caller's identity as read from their token.
+      description: Any role.
+      x-roles: [any]
+      responses:
+        '200':
+          description: The principal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Principal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/admin/clock/{examId}:
+    parameters:
+      - name: examId
+        in: path
+        required: true
+        description: Exam id, or `*` for the platform default clock.
+        schema: { type: string }
+    get:
+      tags: [gateway]
+      operationId: getExamClock
+      summary: Current time on an exam's controllable clock.
+      description: 'Roles: admin.'
+      x-roles: [admin]
+      responses:
+        '200':
+          description: Clock state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClockState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      tags: [gateway]
+      operationId: setExamClock
+      summary: Set, advance or reset an exam's clock (test and demo environments).
+      description: |
+        Roles: admin. Give exactly one of `now`, `advanceMs`, `reset`. Every service sees the change.
+        Refused with 403 `clock_control_disabled` unless `ALLOW_CLOCK_CONTROL` is on.
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Exactly one property.
+              minProperties: 1
+              maxProperties: 1
+              properties:
+                now: { type: string, format: date-time, description: 'ISO-8601 with offset.' }
+                advanceMs: { type: integer }
+                reset: { type: boolean }
+      responses:
+        '200':
+          description: The clock after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClockState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: '`forbidden` (wrong role) or `clock_control_disabled`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/admin/test/candidate-tokens:
+    post:
+      tags: [gateway]
+      operationId: issueTestCandidateTokens
+      summary: Issue candidate tokens for bulk-imported candidates (test harness only).
+      description: |
+        Roles: admin. Bulk-imported candidates have no password; the scenario runner uses this to act
+        as them. Refused with 403 `test_tokens_disabled` unless `ALLOW_FAULTS` is on.
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [candidateIds]
+              properties:
+                candidateIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  items: { type: string, format: uuid }
+      responses:
+        '200':
+          description: One token per candidate id.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tokens]
+                properties:
+                  tokens:
+                    type: object
+                    description: candidateId to JWT.
+                    additionalProperties: { type: string }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: '`forbidden` (wrong role) or `test_tokens_disabled`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/admin/selftest:
+    post:
+      tags: [gateway]
+      operationId: runSelfTest
+      summary: Emit a platform.ping event that every service logs, to check the event path end to end.
+      description: 'Roles: admin. Follow it with `GET /api/admin/trace/{traceId}`.'
+      x-roles: [admin]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string, description: 'Truncated to 200 characters. Defaults to "self-test".' }
+      responses:
+        '202':
+          description: Event recorded in the outbox.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [traceId, eventId]
+                properties:
+                  traceId: { type: string, pattern: '^[0-9a-f]{32}$' }
+                  eventId: { type: string, format: uuid }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/trace/{traceId}:
+    get:
+      tags: [gateway]
+      operationId: getTrace
+      summary: Timeline of everything that happened under one trace id, across all services.
+      description: 'Roles: admin. Services that do not answer within 3 s are listed in `unreachable`.'
+      x-roles: [admin]
+      parameters:
+        - name: traceId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{32}$' }
+      responses:
+        '200':
+          description: The merged timeline, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceTimeline'
+        '400':
+          description: '`bad_trace_id`: a trace id is 32 hex characters.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/queues:
+    get:
+      tags: [gateway]
+      operationId: listQueues
+      summary: Depth of every RabbitMQ queue, from the management API.
+      description: "Roles: admin. Queues named `amq.*` are left out; sorted by name."
+      x-roles: [admin]
+      responses:
+        '200':
+          description: Queue depths.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/QueueDepth'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '502':
+          description: '`broker_api_unavailable`: the RabbitMQ management API returned an error.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  # ------------------------------------------------------------------ application
+  /api/application/exams/{examId}/application:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [application]
+      operationId: submitApplication
+      summary: Apply for an exam (once per candidate per exam).
+      description: 'Roles: candidate. `submittedAt` is the exam clock''s time; allocation orders by it.'
+      x-roles: [candidate]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationInput'
+      responses:
+        '201':
+          description: Application recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Application'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: '`conflict`: you have already applied for this exam.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    get:
+      tags: [application]
+      operationId: getMyApplication
+      summary: The caller's application for this exam.
+      description: 'Roles: candidate.'
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: The application.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Application'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/application/exams/{examId}/application/photo:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    put:
+      tags: [application]
+      operationId: uploadApplicationPhoto
+      summary: Upload or replace the applicant's photo (raw JPEG or PNG, at most 2 MB).
+      description: |
+        Roles: candidate. The body is the image bytes; the bytes must really be the declared type.
+        Each upload gets the next `photo.version`. A new photo after admit cards are released
+        regenerates only this candidate's card.
+      x-roles: [candidate]
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema: { type: string, contentMediaType: image/jpeg }
+          image/png:
+            schema: { type: string, contentMediaType: image/png }
+      responses:
+        '200':
+          description: The application with its new photo version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Application'
+        '400':
+          description: '`bad_request`: no body, wrong content type, or bytes that are not a valid PNG/JPEG.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: apply before uploading a photo.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/application/admin/exams/{examId}/applications/bulk:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [application]
+      operationId: bulkImportApplications
+      summary: Import applications in bulk with explicit candidate ids and application times.
+      description: 'Roles: admin. Used by the seed tool and scenarios. Existing (exam, candidate) pairs are skipped.'
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applications]
+              properties:
+                applications:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  items:
+                    $ref: '#/components/schemas/BulkApplicationInput'
+      responses:
+        '201':
+          description: Import done.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [inserted, skipped]
+                properties:
+                  inserted: { type: integer }
+                  skipped: { type: integer }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/application/admin/exams/{examId}/applications/count:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [application]
+      operationId: countApplications
+      summary: Number of applications for an exam.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: The count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count]
+                properties:
+                  count: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ------------------------------------------------------------------ payment
+  /api/payment/exams/{examId}/fee/checkout:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [payment]
+      operationId: checkoutExamFee
+      summary: Start (or resume) paying the exam fee; returns the one live order.
+      description: |
+        Roles: candidate. No body. Retrying, double-clicking or paying from two tabs all return the
+        same order; a second chargeable order is never opened. 200 when the gateway order exists
+        (`status` PENDING, `payUrl` set); 202 when the gateway did not answer in time
+        (`status` UNKNOWN; reconciliation settles it, and checking out again resumes it).
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: The live order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '202':
+          description: Order recorded but the gateway's answer is unknown (`status` UNKNOWN).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            `no_application`: no application found for this exam yet (the fee account is opened when
+            the application event arrives). `already_settled`: the fee is already paid or waived.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/payment/exams/{examId}/fee:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [payment]
+      operationId: getMyExamFee
+      summary: The caller's exam-fee status and orders.
+      description: 'Roles: candidate.'
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: Fee status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, orders]
+                properties:
+                  status: { $ref: '#/components/schemas/FeeAccountStatus' }
+                  orders:
+                    type: array
+                    description: Oldest first.
+                    items: { $ref: '#/components/schemas/Order' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: no fee account yet (the application may still be processing).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/payment/exams/{examId}/objections/{objectionId}/checkout:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - name: objectionId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [payment]
+      operationId: checkoutObjectionFee
+      summary: Start (or resume) paying for one objection (Rs 100); same safeguards as the exam fee.
+      description: 'Roles: candidate. No body. 202 when the gateway''s answer is unknown.'
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: The live order for this objection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '202':
+          description: Order recorded but the gateway's answer is unknown (`status` UNKNOWN).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            `no_objection`: no such objection of yours yet (it may still be processing).
+            `already_settled`: this objection is already paid for.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/payment/exams/{examId}/objections:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [payment]
+      operationId: listMyObjectionFees
+      summary: The caller's objection fees and any refunds.
+      description: 'Roles: candidate. For the objections themselves, see `GET /api/evaluation/exams/{examId}/objections`.'
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: One entry per objection fee.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ObjectionFee' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/payment/admin/exams/{examId}/refunds/summary:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [payment]
+      operationId: getRefundSummary
+      summary: Objection refunds by status, with totals and how many needed a retry.
+      description: 'Roles: admin, finance.'
+      x-roles: [admin, finance]
+      responses:
+        '200':
+          description: One row per refund status.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    status: { type: string, enum: [PENDING, DONE] }
+                    count: { type: integer }
+                    totalPaise: { $ref: '#/components/schemas/BigintString' }
+                    retried: { type: integer, description: 'Refunds that took more than one attempt.' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/payment/webhooks/gateway:
+    post:
+      tags: [payment]
+      operationId: receivePaymentGatewayCallback
+      summary: Payment gateway callback (payment captured or failed); HMAC-signed.
+      description: |
+        Called by the payment gateway, not by users; no bearer token. Authenticated by
+        `x-gateway-signature` = lower-case hex HMAC-SHA256 of the **exact raw body bytes** with the
+        shared secret `GATEWAY_WEBHOOK_SECRET`. Every callback is stored for audit. A
+        `payment.captured` with a `paymentId` is applied through the same capture function as status
+        reconciliation, so duplicates, replays and late arrivals are harmless. Any content type is
+        accepted (read raw, at most 64 KB). A body that verifies but is not valid JSON gets 400
+        `bad_json`; one that does not match the schema gets 400 `validation_failed`.
+      security:
+        - gatewaySignature: []
+      x-roles: []
+      parameters:
+        - name: x-gateway-signature
+          in: header
+          required: true
+          description: hex(HMAC-SHA256(GATEWAY_WEBHOOK_SECRET, rawBody))
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GatewayCallback'
+      responses:
+        '200':
+          description: Received and applied (or ignored).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received, outcome]
+                properties:
+                  received: { type: boolean, const: true }
+                  outcome:
+                    type: string
+                    enum: [ignored, captured, duplicate, unknown_order, double_charge]
+                    description: |
+                      `ignored`: not a capture. `captured`: the order is now paid. `duplicate`: already
+                      applied. `unknown_order`: no such order. `double_charge`: money captured for an order
+                      whose fee was already paid another way; recorded as a DUPLICATE_CHARGE and a
+                      critical FEE_DOUBLE_CAPTURE alert is raised.
+        '401':
+          description: '`unauthorized`: bad gateway signature.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /api/payment/admin/exams/{examId}/candidates/{candidateId}/fee:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/CandidateId'
+    get:
+      tags: [payment]
+      operationId: getCandidateFeeDetail
+      summary: Everything about one candidate's payments (account, orders, ledger, gateway events).
+      description: 'Roles: admin, finance, helpdesk.'
+      x-roles: [admin, finance, helpdesk]
+      responses:
+        '200':
+          description: Full payment history.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [account, orders, ledger, gatewayEvents]
+                properties:
+                  account:
+                    oneOf:
+                      - $ref: '#/components/schemas/FeeAccount'
+                      - type: 'null'
+                  orders:
+                    type: array
+                    items: { $ref: '#/components/schemas/Order' }
+                  ledger:
+                    type: array
+                    items: { $ref: '#/components/schemas/LedgerEntry' }
+                  gatewayEvents:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayEvent' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/payment/admin/exams/{examId}/ledger/summary:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [payment]
+      operationId: getLedgerSummary
+      summary: Ledger totals by kind (fee charges, duplicate charges, objection charges and refunds).
+      description: 'Roles: admin, finance.'
+      x-roles: [admin, finance]
+      responses:
+        '200':
+          description: One row per ledger kind.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    kind: { $ref: '#/components/schemas/LedgerKind' }
+                    count: { type: integer }
+                    totalPaise: { $ref: '#/components/schemas/BigintString' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ------------------------------------------------------------------ allocation
+  /api/allocation/admin/exams/{examId}/centres:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [allocation]
+      operationId: createCentres
+      summary: Register centres and create their seats (one row per seat per shift).
+      description: 'Roles: admin. Idempotent: a centre id already known is left unchanged and counted as 0.'
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [centres]
+              properties:
+                centres:
+                  type: array
+                  minItems: 1
+                  maxItems: 2000
+                  items: { $ref: '#/components/schemas/CentreInput' }
+      responses:
+        '201':
+          description: Centres and seats created by this call.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [centres, seats]
+                properties:
+                  centres: { type: integer }
+                  seats: { type: integer }
+        '400':
+          description: '`validation_failed`, or `bad_request` when ground-floor plus scribe seats exceed seats per shift.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/allocation/admin/exams/{examId}/centres/{centreId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - name: centreId
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [allocation]
+      operationId: cancelCentre
+      summary: Cancel a centre after allocation; only its candidates move, within their shift.
+      description: |
+        Roles: admin. No body. All or nothing. Moved candidates go to free seats of active centres or
+        to the district's standby centres (activated as needed); each move is a new assignment
+        version, so admit cards are reissued urgently and the candidate is notified. Cancelling an
+        already cancelled centre returns `alreadyCancelled: true`.
+      x-roles: [admin]
+      responses:
+        '200':
+          description: What moved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            `conflict`: no such centre; the centre is not ACTIVE; some candidates cannot be moved to a
+            suitable free seat (`details` lists them; add standby capacity first); or assignments
+            changed underneath the cancellation (try again).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/allocation/admin/exams/{examId}/allocation/summary:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [allocation]
+      operationId: getAllocationSummary
+      summary: Applications, eligible candidates, centres, seats and assignments for an exam.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applications: { type: integer }
+                  eligible: { type: integer, description: 'Applicants whose fee is cleared (paid or waived).' }
+                  activeCentres: { type: integer }
+                  standbyCentres: { type: integer }
+                  activeSeats: { type: integer }
+                  assigned: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/allocation/admin/exams/{examId}/allocation/runs:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [allocation]
+      operationId: requestAllocationRun
+      summary: Queue an allocation run (dry run or commit); a worker executes it.
+      description: |
+        Roles: admin. `fault: crash` (only with `ALLOW_FAULTS`) makes the worker die mid-transaction
+        once, to show the run is retried safely. Poll `GET .../allocation/runs/{runId}`.
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [DRY_RUN, COMMIT] }
+                fault: { type: string, enum: [crash] }
+      responses:
+        '202':
+          description: Run queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runId, status]
+                properties:
+                  runId: { type: string, format: uuid }
+                  status: { type: string, const: QUEUED }
+        '400':
+          description: '`validation_failed`, or `bad_request` when fault injection is disabled.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    get:
+      tags: [allocation]
+      operationId: listAllocationRuns
+      summary: The latest 50 allocation runs, newest first.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Runs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AllocationRun' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/allocation/admin/exams/{examId}/allocation/runs/{runId}:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - name: runId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [allocation]
+      operationId: getAllocationRun
+      summary: One allocation run.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AllocationRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/allocation/exams/{examId}/seat:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [allocation]
+      operationId: getMySeat
+      summary: The caller's assigned seat.
+      description: 'Roles: candidate.'
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: The seat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Seat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: no seat assigned yet.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/allocation/admin/exams/{examId}/candidates/{candidateId}/seat:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/CandidateId'
+    get:
+      tags: [allocation]
+      operationId: getCandidateSeat
+      summary: A candidate's assigned seat (staff view).
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: The seat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Seat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ------------------------------------------------------------------ admitcard
+  /api/admitcard/admin/exams/{examId}/admitcards/release:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [admitcard]
+      operationId: releaseAdmitCards
+      summary: Release admit cards; a PENDING card is created for every seat holder and queued for rendering.
+      description: |
+        Roles: admin. Idempotent: a second release creates nothing for unchanged candidates.
+        `fault.crashAfterCards` (only with `ALLOW_FAULTS`) crashes a worker after that many cards.
+      x-roles: [admin]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                fault:
+                  type: object
+                  required: [crashAfterCards]
+                  properties:
+                    crashAfterCards: { type: integer, minimum: 1 }
+      responses:
+        '202':
+          description: Cards created and queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [created]
+                properties:
+                  created: { type: integer, description: 'Cards created by this call.' }
+        '400':
+          description: '`validation_failed`, or `bad_request` when fault injection is disabled.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admitcard/admin/exams/{examId}/admitcards/progress:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [admitcard]
+      operationId: getAdmitCardProgress
+      summary: Rendering progress of an exam's admit cards.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Progress.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  released: { type: boolean }
+                  seatHolders: { type: integer }
+                  pending: { type: integer }
+                  ready: { type: integer }
+                  superseded: { type: integer }
+                  perMinute: { type: integer, description: 'Cards that became READY in the last 60 s.' }
+                  faultArmed: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admitcard/admin/exams/{examId}/candidates/{candidateId}/admitcards:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/CandidateId'
+    get:
+      tags: [admitcard]
+      operationId: listCandidateAdmitCards
+      summary: Every version of a candidate's admit card, oldest first, with QR verify links.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Card versions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AdmitCard' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admitcard/exams/{examId}/admitcard:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [admitcard]
+      operationId: getMyAdmitCardStatus
+      summary: The caller's admit card status, with queue position and ETA while it renders.
+      description: 'Roles: candidate. See also `GET /api/lookup/exams/{examId}/admitcard`, served from a read model.'
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: Card status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyAdmitCardStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admitcard/exams/{examId}/admitcard/download:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [admitcard]
+      operationId: getMyAdmitCardDownload
+      summary: A presigned download link (valid 5 minutes) for the caller's current admit card PDF.
+      description: 'Roles: candidate.'
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: Download link.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadLink'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: no admit card.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`conflict`: the card is still being generated (`details.status` = PENDING).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/admitcard/admin/exams/{examId}/candidates/{candidateId}/admitcard/download:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/CandidateId'
+    get:
+      tags: [admitcard]
+      operationId: getCandidateAdmitCardDownload
+      summary: A presigned download link (valid 5 minutes) for a candidate's current admit card (staff).
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Download link.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadLink'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: no ready admit card.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/admitcard/public/verify/{token}:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        description: 'The QR token: `<cardId>.<version>.<sig>`, where sig is the first 22 characters of base64url HMAC-SHA256 of `<cardId>.<version>`.'
+        schema: { type: string }
+    get:
+      tags: [admitcard]
+      operationId: verifyAdmitCard
+      summary: Public QR check of an admit card; shows only what a verifier needs.
+      description: |
+        No authentication. A replaced card answers `valid: false, status: INVALID_REPLACED`.
+        Centre and shift are shown only for a valid card; the name is masked.
+      security: []
+      x-roles: []
+      responses:
+        '200':
+          description: The card is known.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardVerification'
+        '404':
+          description: Bad signature or no such card version.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid, reason]
+                properties:
+                  valid: { type: boolean, const: false }
+                  reason: { type: string, const: UNKNOWN_CARD }
+
+  # ------------------------------------------------------------------ scan
+  /api/scan/hub/exams/{examId}/roster:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [scan]
+      operationId: getRoster
+      summary: Who sits where, so hubs and centre devices can match sheets and attendance.
+      description: |
+        Roles: hub, admin, centre. A hub always gets its own district (hub H07 serves district D07)
+        and the `district` filter is ignored; other roles may filter by `district`.
+        A hub account without a `hubId` gets 403.
+      x-roles: [hub, admin, centre]
+      parameters:
+        - name: district
+          in: query
+          required: false
+          schema: { type: string, examples: [D07] }
+        - name: shift
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 3 }
+      responses:
+        '200':
+          description: Roster entries ordered by centre, shift, seat.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/RosterEntry' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/scan/hub/exams/{examId}/batches:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [scan]
+      operationId: openScanBatch
+      summary: Step 1 of an upload. Open a batch with its manifest of sheets (id, checksum, size, centre, shift).
+      description: |
+        Roles: hub, admin. Idempotent: resending the same manifest returns 200 `created: false`.
+        A hub may only list sheets of centres in its own district.
+      x-roles: [hub, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [batchId, manifest]
+              properties:
+                batchId: { type: string, minLength: 1, maxLength: 80 }
+                manifest:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  items: { $ref: '#/components/schemas/ManifestLine' }
+      responses:
+        '201':
+          description: Batch opened.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchOpened'
+        '200':
+          description: Same batch with the same manifest already open.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchOpened'
+        '400':
+          description: '`validation_failed`, or `bad_request` when the manifest lists a sheet twice.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: '`forbidden`: wrong role, no hub on this account, or a centre outside the hub''s district.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`conflict`: a batch with this id exists with a different manifest.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/scan/hub/exams/{examId}/batches/{batchId}/sheets/{sheetId}:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/BatchId'
+      - $ref: '#/components/parameters/SheetId'
+    put:
+      tags: [scan]
+      operationId: uploadSheet
+      summary: Step 2 of an upload. Upload one sheet image (PNG, at most 1 MB); bytes must match the manifest.
+      description: |
+        Roles: hub, admin. The body is the raw PNG. Its SHA-256 and size must equal the manifest line
+        (and `x-sha256`, if sent). Uploading the same sheet again is a no-op that is counted
+        (`duplicate: true`); a sheet id seen before with different content is refused.
+      x-roles: [hub, admin]
+      parameters:
+        - name: x-sha256
+          in: header
+          required: false
+          description: Optional hex SHA-256 of the body, checked as well.
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema: { type: string, contentMediaType: image/png }
+      responses:
+        '201':
+          description: First arrival of this sheet; it is queued for reading.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SheetUploadResult'
+        '200':
+          description: The sheet had already arrived with the same content (`duplicate` true).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SheetUploadResult'
+        '400':
+          description: '`bad_request`: send the sheet as image/png.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: the sheet is not in this batch''s manifest.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`conflict` (`SHEET_CONFLICT`): this sheet id was received before with different content.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: '`checksum_mismatch`: the bytes do not match the manifest (for example a cut-off transfer); resend. `details` has `expected`, `got`, `bytes`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/scan/hub/exams/{examId}/batches/{batchId}:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/BatchId'
+    get:
+      tags: [scan]
+      operationId: getScanBatch
+      summary: Step 3 of an upload. What has arrived and what is missing, so an interrupted hub can resume.
+      description: 'Roles: hub, admin.'
+      x-roles: [hub, admin]
+      responses:
+        '200':
+          description: Batch progress.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batchId, status, expected, received, missing]
+                properties:
+                  batchId: { type: string }
+                  status: { type: string, enum: [OPEN, COMPLETE] }
+                  expected: { type: integer }
+                  received: { type: integer }
+                  missing:
+                    type: array
+                    items: { type: string, description: 'sheetId' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/scan/hub/exams/{examId}/batches/{batchId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/BatchId'
+    post:
+      tags: [scan]
+      operationId: completeScanBatch
+      summary: Step 4 of an upload. Close the batch; refused while any sheet in the manifest is missing.
+      description: 'Roles: hub, admin. No body.'
+      x-roles: [hub, admin]
+      responses:
+        '200':
+          description: Batch complete.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batchId, status]
+                properties:
+                  batchId: { type: string }
+                  status: { type: string, const: COMPLETE }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '`conflict`: N sheets in the manifest have not arrived; `details.missing` lists them.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/scan/attendance/exams/{examId}:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [scan]
+      operationId: recordAttendance
+      summary: Attendance marks from a centre device; idempotent per (centre, shift, deviceSeq).
+      description: |
+        Roles: centre, admin. A centre account may only send its own `centreId`. Per candidate the
+        latest (deviceSeq, markedAt) wins. Sheets waiting on attendance are re-decided at once.
+      x-roles: [centre, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [centreId, shift, deviceSeq, marks]
+              properties:
+                centreId: { type: string }
+                shift: { type: integer, minimum: 1, maximum: 3 }
+                deviceSeq: { type: integer, minimum: 1 }
+                marks:
+                  type: array
+                  maxItems: 5000
+                  items:
+                    type: object
+                    required: [rollNumber, status, markedAt]
+                    properties:
+                      rollNumber: { $ref: '#/components/schemas/RollNumber' }
+                      status: { type: string, enum: [PRESENT, ABSENT] }
+                      markedAt: { type: string, format: date-time }
+      responses:
+        '201':
+          description: New batch of marks applied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceResult'
+        '200':
+          description: This deviceSeq was already received (`duplicate` true, nothing changed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: '`forbidden`: wrong role, or this device belongs to another centre.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/scan/review/exams/{examId}/claim:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [scan]
+      operationId: claimSheetForReview
+      summary: Claim the oldest sheet that needs human review (5-minute lease).
+      description: 'Roles: reviewer, admin. No body.'
+      x-roles: [reviewer, admin]
+      responses:
+        '200':
+          description: A claimed sheet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sheetId, imageUrl, machineReading]
+                properties:
+                  sheetId: { type: string }
+                  imageUrl: { type: string, format: uri, description: 'Presigned, valid 5 minutes.' }
+                  machineReading:
+                    type: object
+                    properties:
+                      rollNumber: { type: [string, 'null'] }
+                      answers: { type: string, description: '150 characters, A-D, * (multiple marks) or - (blank).' }
+                      unsureQuestions:
+                        type: array
+                        items: { type: integer }
+        '204':
+          description: Nothing is waiting for review.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/scan/review/exams/{examId}/sheets/{sheetId}:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/SheetId'
+    post:
+      tags: [scan]
+      operationId: submitSheetReview
+      summary: Submit the reviewer's reading of a claimed sheet; the sheet is then decided.
+      description: |
+        Roles: reviewer, admin. The caller must hold the claim on this sheet.
+      x-roles: [reviewer, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rollNumber, answers]
+              properties:
+                rollNumber: { $ref: '#/components/schemas/RollNumber' }
+                answers: { type: string, pattern: '^[ABCD*-]{150}$' }
+      responses:
+        '200':
+          description: The sheet's new status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sheetId, status]
+                properties:
+                  sheetId: { type: string }
+                  status: { $ref: '#/components/schemas/SheetStatus' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '`conflict`: the sheet is not awaiting review, or you have not claimed it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/scan/admin/exams/{examId}/shifts/{shift}/close:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - name: shift
+        in: path
+        required: true
+        schema: { type: integer, enum: [1, 2, 3] }
+    post:
+      tags: [scan]
+      operationId: closeShift
+      summary: Close a shift for scanning; refused while any of its sheets is undecided.
+      description: 'Roles: admin. No body. Closing again returns `alreadyClosed: true`. Results need every shift closed.'
+      x-roles: [admin]
+      responses:
+        '200':
+          description: Shift closed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shift, acceptedCount, alreadyClosed]
+                properties:
+                  shift: { type: integer }
+                  acceptedCount: { type: integer }
+                  alreadyClosed: { type: boolean }
+        '400':
+          description: '`bad_request`: shift must be 1, 2 or 3.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: '`conflict`: shift has undecided sheets; `details` counts them by status (RECEIVED, NEEDS_REVIEW, AWAITING_ATTENDANCE).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/scan/admin/exams/{examId}/scan/summary:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [scan]
+      operationId: getScanSummary
+      summary: Sheets by status, duplicate uploads and batches by status.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sheets: { type: integer }
+                  byStatus:
+                    type: object
+                    description: Sheet status to count.
+                    additionalProperties: { type: integer }
+                  duplicateUploads: { type: integer }
+                  batches:
+                    type: object
+                    description: Batch status (OPEN, COMPLETE) to count.
+                    additionalProperties: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/scan/admin/exams/{examId}/sheets/{sheetId}:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/SheetId'
+    get:
+      tags: [scan]
+      operationId: getSheet
+      summary: One sheet's record (status, reading, flags, provenance).
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: The sheet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sheet'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ------------------------------------------------------------------ evaluation
+  /api/evaluation/admin/exams/{examId}/keys:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [evaluation]
+      operationId: publishAnswerKey
+      summary: Publish a provisional or final answer key for one shift; scoring of that shift starts at once.
+      description: |
+        Roles: expert, admin. A FINAL key also decides the shift's paid objections.
+        `fault.crashOnChunk` (only with `ALLOW_FAULTS`) crashes the worker on that scoring chunk once.
+      x-roles: [expert, admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shift, stage, answers, reason]
+              properties:
+                shift: { type: integer, minimum: 1, maximum: 3 }
+                stage: { $ref: '#/components/schemas/KeyStage' }
+                answers: { type: string, pattern: '^[ABCD]{150}$', description: 'The answer to each of the 150 questions.' }
+                alsoAccept:
+                  type: object
+                  description: 'Extra accepted answers by 1-based question number, e.g. {"12": ["C"]}.'
+                  additionalProperties:
+                    type: array
+                    items: { type: string, enum: [A, B, C, D] }
+                  default: {}
+                dropped:
+                  type: array
+                  description: Question numbers dropped (everyone gets the mark).
+                  items: { type: integer, minimum: 1, maximum: 150 }
+                  default: []
+                reason: { type: string, minLength: 1 }
+                fault:
+                  type: object
+                  required: [crashOnChunk]
+                  properties:
+                    crashOnChunk: { type: integer, minimum: 0 }
+      responses:
+        '201':
+          description: Key stored and a scoring run started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keyId, version, runId, sheets]
+                properties:
+                  keyId: { type: string, format: uuid }
+                  version: { type: integer }
+                  runId: { type: string, format: uuid }
+                  sheets: { type: integer, description: 'Sheets the run will score.' }
+        '400':
+          description: '`validation_failed`, or `bad_request` when fault injection is disabled.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    get:
+      tags: [evaluation]
+      operationId: listAnswerKeys
+      summary: Every answer key version of the exam, by shift and version.
+      description: 'Roles: expert, admin, helpdesk.'
+      x-roles: [expert, admin, helpdesk]
+      responses:
+        '200':
+          description: Keys.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AnswerKey' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/evaluation/admin/exams/{examId}/scoring/runs:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [evaluation]
+      operationId: listScoringRuns
+      summary: Scoring runs, oldest first, with how many sheets each has scored.
+      description: 'Roles: expert, admin, helpdesk.'
+      x-roles: [expert, admin, helpdesk]
+      responses:
+        '200':
+          description: Runs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ScoringRun' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/evaluation/admin/exams/{examId}/scoring/runs/{runId}/scores:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - name: runId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [evaluation]
+      operationId: listRunScores
+      summary: Every sheet score of one scoring run.
+      description: 'Roles: expert, admin.'
+      x-roles: [expert, admin]
+      responses:
+        '200':
+          description: Scores (unordered, unpaged).
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    sheetId: { type: string }
+                    candidateId: { type: string, format: uuid }
+                    quarters: { type: integer, description: 'Raw marks times 4.' }
+                    outcome: { type: string, description: 'One outcome letter per question.' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/evaluation/admin/exams/{examId}/evaluation/summary:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [evaluation]
+      operationId: getEvaluationSummary
+      summary: Responses per shift and the latest normalisation version.
+      description: 'Roles: expert, admin, helpdesk.'
+      x-roles: [expert, admin, helpdesk]
+      responses:
+        '200':
+          description: Summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  responses:
+                    type: object
+                    description: Shift number to accepted responses.
+                    additionalProperties: { type: integer }
+                  totalResponses: { type: integer }
+                  normalisation:
+                    oneOf:
+                      - type: 'null'
+                      - type: object
+                        properties:
+                          versionNo: { type: integer }
+                          id: { type: string, format: uuid }
+                          allFinal: { type: boolean }
+                          count: { type: integer }
+                          runIds: { type: array, items: { type: string, format: uuid } }
+                          stats: { type: object, description: 'Per-shift and overall statistics: shifts, overall.' }
+                          reason: { type: string }
+                          objectKey: { type: string }
+                          sha256: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/evaluation/exams/{examId}/objections:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [evaluation]
+      operationId: fileObjections
+      summary: Object to questions of your shift's provisional key (Rs 100 each, paid separately).
+      description: |
+        Roles: candidate. Allowed while your shift has a provisional key and no final one.
+        Filing the same question again returns the existing objection. Each new objection is
+        AWAITING_PAYMENT until paid through `POST /api/payment/exams/{examId}/objections/{objectionId}/checkout`.
+      x-roles: [candidate]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [objections]
+              properties:
+                objections:
+                  type: array
+                  minItems: 1
+                  maxItems: 150
+                  description: One objection per question.
+                  items:
+                    type: object
+                    required: [question, claimed]
+                    properties:
+                      question: { type: integer, minimum: 1, maximum: 150 }
+                      claimed: { type: string, enum: [A, B, C, D] }
+      responses:
+        '201':
+          description: The caller's objections for the listed questions, by question.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Objection' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            `no_sheet`: no answer sheet of yours has been accepted. `no_provisional_key`: the
+            provisional key for your shift is not out yet. `window_closed`: the final key is out.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    get:
+      tags: [evaluation]
+      operationId: listMyObjections
+      summary: The caller's objections, by question.
+      description: 'Roles: candidate.'
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: Objections.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Objection' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/evaluation/admin/exams/{examId}/objections/summary:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [evaluation]
+      operationId: getObjectionSummary
+      summary: Objections by status and shift, and the 20 most contested questions.
+      description: 'Roles: admin, expert, finance, helpdesk.'
+      x-roles: [admin, expert, finance, helpdesk]
+      responses:
+        '200':
+          description: Summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  byStatus:
+                    type: object
+                    additionalProperties: { type: integer }
+                  byShift:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        shift: { type: integer }
+                        status: { $ref: '#/components/schemas/ObjectionStatus' }
+                        n: { type: integer }
+                  mostContested:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        shift: { type: integer }
+                        question: { type: integer }
+                        n: { type: integer }
+                        upheld: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/evaluation/admin/exams/{examId}/candidates/{candidateId}/marks:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/CandidateId'
+    get:
+      tags: [evaluation]
+      operationId: explainCandidateMarks
+      summary: Why a candidate's marks changed between key versions, question by question, with provenance.
+      description: 'Roles: admin, helpdesk, expert.'
+      x-roles: [admin, helpdesk, expert]
+      responses:
+        '200':
+          description: Explanation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarksExplanation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: no marks for this candidate yet.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  # ------------------------------------------------------------------ results
+  /api/results/admin/exams/{examId}/results/gate:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [results]
+      operationId: checkPublicationGate
+      summary: Whether results may be published now, and if not, every reason why.
+      description: 'Roles: admin.'
+      x-roles: [admin]
+      responses:
+        '200':
+          description: Gate report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GateReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/results/admin/exams/{examId}/results/revisions:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [results]
+      operationId: stageResultRevision
+      summary: Stage a result revision to go public at a future time; refused unless the gate passes.
+      description: |
+        Roles: admin. `publishAt` must be at least `PUBLISH_MIN_LEAD_MS` (default 60 s) ahead on the
+        exam clock. The revision is loaded into every lookup replica in advance and becomes visible
+        at `publishAt` on all of them at once.
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publishAt]
+              properties:
+                publishAt: { type: string, format: date-time, description: 'ISO-8601 with offset.' }
+                reason: { type: string, minLength: 1, default: Final result }
+      responses:
+        '201':
+          description: Revision staged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, revNo, count, contentHash, publishAt]
+                properties:
+                  ok: { type: boolean, const: true }
+                  revNo: { type: integer }
+                  count: { type: integer }
+                  contentHash: { type: string, description: 'SHA-256 of the published NDJSON file.' }
+                  publishAt: { type: string, format: date-time }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: '`conflict`: publication gate failed; `details` is the GateReport with every failure.'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    properties:
+                      details: { $ref: '#/components/schemas/GateReport' }
+    get:
+      tags: [results]
+      operationId: listResultRevisions
+      summary: Every result revision of the exam, by revision number.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Revisions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ResultRevision' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/results/admin/exams/{examId}/candidates/by-roll/{roll}:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - name: roll
+        in: path
+        required: true
+        description: Roll number, case-insensitive.
+        schema: { type: string, examples: [PH0123456789] }
+    get:
+      tags: [results]
+      operationId: findCandidateByRoll
+      summary: The candidate id behind a roll number (helpdesk calls).
+      description: 'Roles: admin, helpdesk, finance.'
+      x-roles: [admin, helpdesk, finance]
+      responses:
+        '200':
+          description: The candidate.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidateId, rollNumber, name]
+                properties:
+                  candidateId: { type: string, format: uuid }
+                  rollNumber: { $ref: '#/components/schemas/RollNumber' }
+                  name: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: no candidate with that roll number.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/results/admin/exams/{examId}/results/revisions/{revNo}/merit:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - name: revNo
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      tags: [results]
+      operationId: getMeritList
+      summary: A page of one revision's merit list, by rank then roll number.
+      description: 'Roles: admin, helpdesk. An unknown revision gives an empty list.'
+      x-roles: [admin, helpdesk]
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, default: 100, maximum: 20000 }
+        - name: offset
+          in: query
+          required: false
+          schema: { type: integer, default: 0, minimum: 0 }
+      responses:
+        '200':
+          description: Merit entries.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/MeritEntry' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/results/admin/exams/{examId}/results/merit:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    delete:
+      tags: [results]
+      operationId: deleteMeritList
+      summary: (Fault injection, scenario 18) Delete every merit entry of an exam.
+      description: 'Roles: admin. Only where `ALLOW_FAULTS=true`; otherwise 403 `faults_disabled`. Revisions and the published files are untouched.'
+      x-roles: [admin]
+      responses:
+        '200':
+          description: Rows deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/results/admin/exams/{examId}/results/merit/rebuild:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [results]
+      operationId: rebuildMeritList
+      summary: Rebuild every revision's merit list from this service's own event history and compare with the published hash.
+      description: |
+        Roles: admin. Reads only the results service's inbox history (`application.submitted`,
+        `evaluation.normalisation_computed`) and the checksummed normalisation files they point to,
+        ranks with the same function that staged each revision, and compares the rendered
+        document's sha256 with the revision's published content hash. A revision is written back
+        only if it matches.
+      x-roles: [admin]
+      responses:
+        '200':
+          description: One entry per revision.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, description: Every revision matched its published hash. }
+                  revisions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        revNo: { type: integer }
+                        status: { type: string, enum: [STAGED, PUBLISHED] }
+                        count: { type: integer }
+                        publishedHash: { type: string }
+                        rebuiltHash: { type: string }
+                        matches: { type: boolean }
+                        restored: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          description: History is incomplete (a normalisation or application missing) or a file fails its checksum.
+
+  /api/results/departments/me/feed:
+    get:
+      tags: [results]
+      operationId: getDepartmentFeed
+      summary: (Planned) Pull feed of selection changes for the calling department, after a sequence number.
+      description: |
+        **Designed, not implemented in this submission.** No such route exists in the code; a call
+        today gets 404.
+
+        The calling department (role `department`, `deptId` claim) reads the same events that are
+        pushed to it by the `departmentSelectionChanged` webhook, in `seq` order, starting after
+        `after`. It is the recovery path for missed webhook deliveries.
+      x-status: planned
+      x-roles: [department]
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: Return events with seq greater than this. Defaults to 0.
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Events after the given sequence number, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/DepartmentSelectionChanged' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ------------------------------------------------------------------ notification
+  /api/notification/alerts:
+    get:
+      tags: [notification]
+      operationId: listOpsAlerts
+      summary: The latest 200 operational alerts, newest first.
+      description: 'Roles: admin.'
+      x-roles: [admin]
+      parameters:
+        - name: open
+          in: query
+          required: false
+          description: '`true` for unacknowledged alerts only.'
+          schema: { type: string, enum: ['true', 'false'] }
+      responses:
+        '200':
+          description: Alerts.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/OpsAlert' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/notification/alerts/{eventId}/ack:
+    parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [notification]
+      operationId: acknowledgeOpsAlert
+      summary: Acknowledge an open alert.
+      description: 'Roles: admin. No body.'
+      x-roles: [admin]
+      responses:
+        '200':
+          description: The acknowledged alert.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpsAlert'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: no open alert with that id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/notification/webhooks/sms:
+    post:
+      tags: [notification]
+      operationId: receiveSmsReceipt
+      summary: SMS vendor delivery receipt; HMAC-signed.
+      description: |
+        Called by the SMS vendor; no bearer token. `x-signature` = hex HMAC-SHA256 of the **exact raw
+        body bytes** with `SMS_WEBHOOK_SECRET`. Idempotent; a late receipt still counts. A body that
+        verifies but is not valid JSON gets 400 `bad_json`; one that lacks `clientRef`/`status` gets 400 `validation_failed`.
+      security:
+        - vendorReceiptSignature: []
+      x-roles: []
+      parameters:
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VendorReceipt'
+      responses:
+        '200':
+          $ref: '#/components/responses/ReceiptAck'
+        '401':
+          $ref: '#/components/responses/BadSignature'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /api/notification/webhooks/whatsapp:
+    post:
+      tags: [notification]
+      operationId: receiveWhatsappReceipt
+      summary: WhatsApp vendor delivery receipt; HMAC-signed.
+      description: |
+        Same contract as the SMS receipt, signed with `WHATSAPP_WEBHOOK_SECRET`. `clientRef` must be a
+        WhatsApp delivery.
+      security:
+        - vendorReceiptSignature: []
+      x-roles: []
+      parameters:
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VendorReceipt'
+      responses:
+        '200':
+          $ref: '#/components/responses/ReceiptAck'
+        '401':
+          $ref: '#/components/responses/BadSignature'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /api/notification/admin/exams/{examId}/notifications/summary:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [notification]
+      operationId: getNotificationSummary
+      summary: Notifications and deliveries by status and channel, and each revision's plan.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notifications:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: { $ref: '#/components/schemas/NotificationKind' }
+                        status: { $ref: '#/components/schemas/NotificationStatus' }
+                        via: { type: [string, 'null'], enum: [SMS, WHATSAPP, null] }
+                        count: { type: integer }
+                  deliveries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        channel: { $ref: '#/components/schemas/Channel' }
+                        status: { $ref: '#/components/schemas/DeliveryStatus' }
+                        count: { type: integer }
+                  revisions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        revNo: { type: integer }
+                        count: { type: integer }
+                        planned: { type: [integer, 'null'] }
+                        plannedAt: { type: [string, 'null'], format: date-time }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/notification/admin/exams/{examId}/candidates/{candidateId}/notifications:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+      - $ref: '#/components/parameters/CandidateId'
+    get:
+      tags: [notification]
+      operationId: listCandidateNotifications
+      summary: A candidate's notifications, oldest first, with every send attempt.
+      description: 'Roles: admin, helpdesk.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Notifications.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CandidateNotification' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ------------------------------------------------------------------ lookup
+  /api/lookup/exams/{examId}/admitcard:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [lookup]
+      operationId: getMyAdmitCardReadModel
+      summary: The caller's admit card status from the Redis read model (keeps working if admitcard is down).
+      description: 'Roles: candidate.'
+      x-roles: [candidate]
+      responses:
+        '200':
+          description: Card status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version, centreId, shift]
+                properties:
+                  status: { type: string, enum: [PENDING, READY, SUPERSEDED] }
+                  version: { type: integer }
+                  centreId: { type: [string, 'null'] }
+                  shift: { type: [integer, 'null'] }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`not_found`: no admit card yet.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/lookup/results/{examId}:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    post:
+      tags: [lookup]
+      operationId: lookupResult
+      summary: Public result lookup by roll number and date of birth.
+      description: |
+        No authentication. Served from Redis and the exam clock only. Before the first revision's
+        `publishAt` it answers `NOT_YET_PUBLISHED` (with the time, if one is staged). After 10 wrong
+        dates of birth for one roll number from one client IP, that IP is refused for 15 minutes;
+        the candidate themselves is never locked out.
+      security: []
+      x-roles: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rollNumber, dob]
+              properties:
+                rollNumber: { $ref: '#/components/schemas/RollNumber' }
+                dob: { type: string, pattern: '^\d{4}-\d{2}-\d{2}$', format: date }
+      responses:
+        '200':
+          description: The result, or when it will be published.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ResultNotYetPublished'
+                  - $ref: '#/components/schemas/ResultPublished'
+                discriminator:
+                  propertyName: status
+                  mapping:
+                    NOT_YET_PUBLISHED: '#/components/schemas/ResultNotYetPublished'
+                    PUBLISHED: '#/components/schemas/ResultPublished'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: '`not_found`: no result for this roll number and date of birth (also for a wrong date of birth).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: '`too_many_attempts`: too many wrong attempts from this address for this roll number.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/lookup/admin/results/{examId}:
+    parameters:
+      - $ref: '#/components/parameters/ExamId'
+    get:
+      tags: [lookup]
+      operationId: getLookupRevisions
+      summary: Revisions loaded into this lookup replica, with their publish times and entry counts.
+      description: 'Roles: admin, helpdesk. Answers for the replica that served the request.'
+      x-roles: [admin, helpdesk]
+      responses:
+        '200':
+          description: Loaded revisions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  now: { type: string, format: date-time, description: 'The exam clock.' }
+                  revisions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        revNo: { type: integer }
+                        publishAt: { type: string, format: date-time }
+                        loaded: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+webhooks:
+  departmentSelectionChanged:
+    post:
+      tags: [results]
+      operationId: departmentSelectionChanged
+      summary: (Planned) Selection changes pushed to a recruiting department's endpoint.
+      description: |
+        **Designed, not implemented in this submission.** Nothing in the code sends this today.
+
+        ParikshaHub would POST to the URL the department registered. The receiver checks the
+        signature, deduplicates by `eventId`, applies events in `seq` order (seq increases by one per
+        department), and answers 2xx. Anything else is retried with backoff; a department that missed
+        events catches up through `GET /api/results/departments/me/feed?after={seq}`.
+
+        Signature: `X-PH-Signature: t=<unix seconds>,v1=<hex>` where
+        `v1 = hex(HMAC_SHA256(departmentSecret, t + "." + rawBody))`. Reject a stale `t`.
+      x-status: planned
+      parameters:
+        - name: X-PH-Event-Id
+          in: header
+          required: true
+          description: Same as `eventId` in the body; the idempotency key.
+          schema: { type: string, format: uuid }
+        - name: X-PH-Seq
+          in: header
+          required: true
+          description: Same as `seq` in the body.
+          schema: { type: integer, minimum: 1 }
+        - name: X-PH-Signature
+          in: header
+          required: true
+          schema: { type: string, pattern: '^t=\d+,v1=[0-9a-f]{64}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentSelectionChanged'
+      responses:
+        '2XX':
+          description: Received (including a duplicate already applied).
+        default:
+          description: Not received; ParikshaHub retries.
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access token from `POST /api/auth/login` or `/api/auth/signup`. EdDSA (Ed25519) signature,
+        keys at `/.well-known/jwks.json`, `iss` and `aud` = `parikshahub`, expires after 12 h.
+        Claims: `sub` (user id; for a candidate also the applicant id), `role`, and optionally
+        `name`, `deptId`, `hubId`, `centreId`.
+    gatewaySignature:
+      type: apiKey
+      in: header
+      name: x-gateway-signature
+      description: Hex HMAC-SHA256 of the raw request body with the payment gateway's webhook secret.
+    vendorReceiptSignature:
+      type: apiKey
+      in: header
+      name: x-signature
+      description: Hex HMAC-SHA256 of the raw request body with the messaging vendor's webhook secret (SMS or WhatsApp).
+
+  parameters:
+    ExamId:
+      name: examId
+      in: path
+      required: true
+      description: Exam identifier (free text, chosen by the admin).
+      schema: { type: string }
+    CandidateId:
+      name: candidateId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    BatchId:
+      name: batchId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 80 }
+    SheetId:
+      name: sheetId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 80 }
+    XSignature:
+      name: x-signature
+      in: header
+      required: true
+      description: hex(HMAC-SHA256(webhookSecret, rawBody))
+      schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+
+  responses:
+    BadRequest:
+      description: |
+        `validation_failed` (the body does not match the schema; `details` is a list of
+        `{path, message}`), `bad_json` (not valid JSON) or `bad_request`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: validation_failed
+            message: The request is not valid
+            details:
+              - path: districtPrefs
+                message: Districts must differ
+    Unauthorized:
+      description: '`unauthorized`: no token, a malformed Authorization header, or an invalid or expired token.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: unauthorized
+            message: Authentication required
+    Forbidden:
+      description: '`forbidden`: the token''s role is not allowed here.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: forbidden
+            message: 'Requires role: admin or helpdesk'
+    NotFound:
+      description: '`not_found`.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: '`too_many_requests`: too many attempts; try again shortly.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Internal:
+      description: '`internal`: something went wrong.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BadSignature:
+      description: '`bad_signature`: the receipt signature does not verify.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ReceiptAck:
+      description: Receipt processed.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, known]
+            properties:
+              ok: { type: boolean, const: true }
+              known: { type: boolean, description: 'Whether `clientRef` matched a delivery on this channel.' }
+
+  schemas:
+    # ---------------- shared
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: Machine-readable code, e.g. validation_failed, bad_json, bad_request, unauthorized, forbidden, not_found, conflict, internal, bad_gateway, or an endpoint-specific code.
+        message: { type: string }
+        details:
+          description: Optional. For validation_failed, a list of ValidationIssue; otherwise endpoint-specific.
+          anyOf:
+            - type: array
+              items: { $ref: '#/components/schemas/ValidationIssue' }
+            - { type: object, additionalProperties: true }
+    ValidationIssue:
+      type: object
+      properties:
+        path: { type: string, description: 'Dot-separated path of the offending field.' }
+        message: { type: string }
+    BigintString:
+      type: string
+      pattern: '^-?\d+$'
+      description: An integer sum computed as SQL bigint, returned as a decimal string.
+    RollNumber:
+      type: string
+      pattern: '^PH\d{10}$'
+      description: '"PH" and 10 digits, derived from the candidate id.'
+    Role:
+      type: string
+      enum: [candidate, admin, finance, expert, reviewer, helpdesk, department, hub, centre]
+
+    # ---------------- gateway
+    Jwks:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            properties:
+              kty: { type: string, const: OKP }
+              crv: { type: string, const: Ed25519 }
+              x: { type: string }
+              kid: { type: string }
+              alg: { type: string, const: EdDSA }
+              use: { type: string, const: sig }
+    Principal:
+      type: object
+      required: [sub, role]
+      properties:
+        sub: { type: string, format: uuid }
+        role: { $ref: '#/components/schemas/Role' }
+        name: { type: string }
+        deptId: { type: string }
+        hubId: { type: string, examples: [H07] }
+        centreId: { type: string, examples: [D01-C01] }
+    AuthResult:
+      type: object
+      required: [token, user]
+      properties:
+        token: { type: string, description: 'The access token (JWT).' }
+        user: { $ref: '#/components/schemas/Principal' }
+    ClockState:
+      type: object
+      required: [examId, now, offsetMs]
+      properties:
+        examId: { type: string }
+        now: { type: string, format: date-time }
+        offsetMs: { type: integer, description: 'Offset from wall-clock time.' }
+    TraceEntry:
+      type: object
+      required: [at, service, kind, type, id]
+      properties:
+        at: { type: string, format: date-time }
+        service: { type: string }
+        kind: { type: string, enum: [event.produced, event.consumed, job.done, job.failed, task] }
+        type: { type: string, description: 'Event type, queue or task kind.' }
+        id: { type: string }
+        detail: { type: object, additionalProperties: true }
+    TraceTimeline:
+      type: object
+      required: [traceId, entries, services, unreachable]
+      properties:
+        traceId: { type: string }
+        entries:
+          type: array
+          items: { $ref: '#/components/schemas/TraceEntry' }
+        services: { type: array, items: { type: string } }
+        unreachable: { type: array, items: { type: string } }
+    QueueDepth:
+      type: object
+      properties:
+        name: { type: string }
+        messages: { type: integer }
+        messages_ready: { type: integer }
+        messages_unacknowledged: { type: integer }
+        consumers: { type: integer }
+
+    # ---------------- application
+    ApplicationInput:
+      type: object
+      required: [name, dob, phone, districtPrefs]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        dob: { type: string, format: date, pattern: '^\d{4}-\d{2}-\d{2}$' }
+        phone: { type: string, pattern: '^\+?\d{10,13}$' }
+        whatsappOptIn: { type: boolean, default: false }
+        districtPrefs:
+          type: array
+          description: Three different district ids, most preferred first.
+          minItems: 3
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string, minLength: 1 }
+        accessibility:
+          type: object
+          required: [groundFloor, scribe]
+          properties:
+            groundFloor: { type: boolean }
+            scribe: { type: boolean }
+          default: { groundFloor: false, scribe: false }
+        deptPrefs:
+          type: array
+          maxItems: 40
+          items: { type: string, minLength: 1 }
+          default: []
+        feeWaiver: { type: boolean, default: false }
+    BulkApplicationInput:
+      allOf:
+        - $ref: '#/components/schemas/ApplicationInput'
+        - type: object
+          required: [candidateId, submittedAt]
+          properties:
+            candidateId: { type: string, format: uuid }
+            submittedAt: { type: string, format: date-time }
+    Application:
+      type: object
+      properties:
+        examId: { type: string }
+        applicationId: { type: string, format: uuid }
+        candidateId: { type: string, format: uuid }
+        name: { type: string }
+        dob: { type: string, format: date }
+        phone: { type: string }
+        whatsappOptIn: { type: boolean }
+        districtPrefs: { type: array, items: { type: string } }
+        accessibility:
+          type: object
+          properties:
+            groundFloor: { type: boolean }
+            scribe: { type: boolean }
+        deptPrefs: { type: array, items: { type: string } }
+        feeWaiver: { type: boolean }
+        submittedAt: { type: string, format: date-time }
+        version: { type: integer }
+        photo:
+          oneOf:
+            - type: 'null'
+            - type: object
+              properties:
+                version: { type: integer }
+                sha256: { type: string }
+
+    # ---------------- payment
+    FeeAccountStatus:
+      type: string
+      enum: [UNPAID, PAID, WAIVED]
+    Order:
+      type: object
+      required: [orderId, purpose, amountPaise, status, gatewayOrderId, payUrl, createdAt]
+      properties:
+        orderId: { type: string, format: uuid }
+        purpose: { type: string, enum: [EXAM_FEE, OBJECTION] }
+        amountPaise: { type: integer, examples: [50000] }
+        status:
+          type: string
+          enum: [CREATED, PENDING, UNKNOWN, SUCCEEDED, EXPIRED]
+          description: UNKNOWN means the gateway did not answer the create call; EXPIRED means cancelled at the gateway after the order TTL.
+        gatewayOrderId: { type: [string, 'null'] }
+        payUrl: { type: [string, 'null'], format: uri, description: 'Where the candidate pays (the gateway''s page).' }
+        createdAt: { type: string, format: date-time, description: 'On the exam clock.' }
+    FeeAccount:
+      type: object
+      properties:
+        examId: { type: string }
+        candidateId: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/FeeAccountStatus' }
+        clearedOrderId: { type: [string, 'null'], format: uuid }
+        updatedAt: { type: string, format: date-time }
+    LedgerKind:
+      type: string
+      enum: [FEE_CHARGE, DUPLICATE_CHARGE, OBJECTION_CHARGE, OBJECTION_REFUND]
+    LedgerEntry:
+      type: object
+      properties:
+        id: { type: integer }
+        examId: { type: string }
+        candidateId: { type: string, format: uuid }
+        kind: { $ref: '#/components/schemas/LedgerKind' }
+        amountPaise: { type: integer }
+        orderId: { type: string, format: uuid }
+        ref: { type: string, description: 'The objection id for objection entries, else empty.' }
+        createdAt: { type: string, format: date-time }
+    GatewayEvent:
+      type: object
+      description: Everything the gateway reported about an order, kept for audit.
+      properties:
+        id: { type: integer }
+        orderId: { type: [string, 'null'], format: uuid }
+        source: { type: string, enum: [CALLBACK, STATUS_QUERY, CANCEL] }
+        gatewayEventId: { type: [string, 'null'] }
+        event: { type: string }
+        outcome: { type: string }
+        payload: { type: object, additionalProperties: true }
+        receivedAt: { type: string, format: date-time }
+    ObjectionFee:
+      type: object
+      properties:
+        objectionId: { type: string, format: uuid }
+        amountPaise: { type: integer, examples: [10000] }
+        status: { type: string, enum: [UNPAID, PAID] }
+        refund:
+          oneOf:
+            - type: 'null'
+            - type: object
+              properties:
+                status: { type: string, enum: [PENDING, DONE] }
+                gatewayRefundId: { type: [string, 'null'] }
+                completedAt: { type: [string, 'null'], format: date-time }
+    GatewayCallback:
+      type: object
+      required: [eventId, event, orderId, receipt, paymentId, amount]
+      properties:
+        eventId: { type: string, description: 'The gateway''s event id; every copy of one notification has the same one.' }
+        event: { type: string, enum: [payment.captured, payment.failed] }
+        orderId: { type: string, description: 'The gateway''s order id.' }
+        receipt: { type: string, format: uuid, description: 'Our order id, given to the gateway at creation.' }
+        paymentId: { type: [string, 'null'] }
+        amount: { type: integer, description: 'Paise.' }
+        status: { type: string, description: 'Sent by the gateway; ignored.' }
+        at: { type: string, format: date-time, description: 'Sent by the gateway; ignored.' }
+
+    # ---------------- allocation
+    CentreInput:
+      type: object
+      required: [centreId, name, district, seatsPerShift]
+      properties:
+        centreId: { type: string, minLength: 1, maxLength: 40, examples: [D01-C01] }
+        name: { type: string, minLength: 1 }
+        district: { type: string, minLength: 1, examples: [D01] }
+        status: { type: string, enum: [ACTIVE, STANDBY], default: ACTIVE }
+        shifts: { type: integer, minimum: 1, maximum: 3, default: 3 }
+        seatsPerShift: { type: integer, minimum: 1, maximum: 5000 }
+        groundFloorSeats: { type: integer, minimum: 0, default: 0, description: 'Ground-floor seats per shift, not counting scribe rooms.' }
+        scribeSeats: { type: integer, minimum: 0, default: 0, description: 'Scribe-room seats per shift (on the ground floor).' }
+    CancelResult:
+      type: object
+      required: [centreId, alreadyCancelled, moved, activated, byShift, byPreference]
+      properties:
+        centreId: { type: string }
+        alreadyCancelled: { type: boolean }
+        moved: { type: integer }
+        activated: { type: array, items: { type: string }, description: 'Standby centres activated.' }
+        byShift:
+          type: object
+          description: Shift number to candidates moved.
+          additionalProperties: { type: integer }
+        byPreference:
+          type: object
+          properties:
+            first: { type: integer }
+            second: { type: integer }
+            third: { type: integer }
+            outOfPreference: { type: integer }
+    AllocationRun:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        examId: { type: string }
+        mode: { type: string, enum: [DRY_RUN, COMMIT] }
+        status: { type: string, enum: [QUEUED, RUNNING, DONE, FAILED] }
+        attempts: { type: integer }
+        inputHash: { type: [string, 'null'] }
+        outputHash: { type: [string, 'null'] }
+        stats: { type: [object, 'null'], additionalProperties: true }
+        error: { type: [string, 'null'] }
+        fault: { type: [string, 'null'] }
+        requestedBy: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+    Seat:
+      type: object
+      properties:
+        centreId: { type: string }
+        centreName: { type: string }
+        district: { type: string }
+        shift: { type: integer }
+        seatNo: { type: integer }
+        groundFloor: { type: boolean }
+        scribeRoom: { type: boolean }
+        assignmentVersion: { type: integer }
+        reason: { type: string }
+        preferenceRank: { type: integer }
+
+    # ---------------- admitcard
+    AdmitCard:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        examId: { type: string }
+        candidateId: { type: string, format: uuid }
+        version: { type: integer }
+        inputsHash: { type: string }
+        status: { type: string, enum: [PENDING, READY, SUPERSEDED] }
+        reason: { type: string, enum: [RELEASE, PHOTO_CHANGED, SEAT_CHANGED, DETAILS_CHANGED] }
+        priority: { type: string, enum: [BULK, URGENT] }
+        objectKey: { type: [string, 'null'] }
+        sha256: { type: [string, 'null'] }
+        renders: { type: integer }
+        createdAt: { type: string, format: date-time }
+        readyAt: { type: [string, 'null'], format: date-time }
+        verifyUrl: { type: string, format: uri, description: 'Public verification page: <PUBLIC_BASE_URL>/verify/<token>.' }
+    MyAdmitCardStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [NOT_RELEASED, NOT_ELIGIBLE, PENDING, READY]
+          description: NOT_RELEASED before release; NOT_ELIGIBLE when released but the caller has no card (no seat).
+        version: { type: integer }
+        readyAt: { type: string, format: date-time, description: 'READY only.' }
+        position: { type: integer, description: 'PENDING only. Place in the rendering queue (urgent cards go first).' }
+        etaSeconds: { type: [integer, 'null'], description: 'PENDING only. From the last minute''s rate; null if nothing finished recently.' }
+    DownloadLink:
+      type: object
+      required: [version, url]
+      properties:
+        version: { type: integer }
+        url: { type: string, format: uri, description: 'Presigned object-storage URL, valid 300 s.' }
+    CardVerification:
+      type: object
+      required: [valid, status, examId, version, rollNumber, name]
+      properties:
+        valid: { type: boolean }
+        status: { type: string, enum: [VALID, INVALID_REPLACED, NOT_YET_ISSUED] }
+        examId: { type: string }
+        version: { type: integer }
+        rollNumber: { $ref: '#/components/schemas/RollNumber' }
+        name: { type: string, description: 'Masked: first letter of each part, then asterisks.' }
+        centreId: { type: string, description: 'Only when valid.' }
+        shift: { type: integer, description: 'Only when valid.' }
+
+    # ---------------- scan
+    SheetStatus:
+      type: string
+      enum: [RECEIVED, NEEDS_REVIEW, AWAITING_ATTENDANCE, ACCEPTED, FLAGGED, CORRUPT]
+    RosterEntry:
+      type: object
+      properties:
+        rollNumber: { $ref: '#/components/schemas/RollNumber' }
+        centreId: { type: string }
+        district: { type: string }
+        shift: { type: integer }
+        seatNo: { type: integer }
+    ManifestLine:
+      type: object
+      required: [sheetId, sha256, bytes, centreId, shift]
+      properties:
+        sheetId: { type: string, minLength: 1, maxLength: 80 }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        bytes: { type: integer, minimum: 1, maximum: 1000000 }
+        centreId: { type: string, description: 'For a hub, must start with its district, e.g. D07-.' }
+        shift: { type: integer, minimum: 1, maximum: 3 }
+    BatchOpened:
+      type: object
+      required: [batchId, created]
+      properties:
+        batchId: { type: string }
+        created: { type: boolean }
+    SheetUploadResult:
+      type: object
+      required: [sheetId, duplicate]
+      properties:
+        sheetId: { type: string }
+        duplicate: { type: boolean }
+    AttendanceResult:
+      type: object
+      required: [duplicate, changed, redecided]
+      properties:
+        duplicate: { type: boolean }
+        changed: { type: integer, description: 'Marks that changed a candidate''s attendance.' }
+        redecided: { type: integer, description: 'Sheets re-decided because of those changes.' }
+    Sheet:
+      type: object
+      properties:
+        examId: { type: string }
+        sheetId: { type: string }
+        sha256: { type: string }
+        imageKey: { type: string }
+        centreId: { type: string }
+        shift: { type: integer }
+        firstBatchId: { type: string }
+        status: { $ref: '#/components/schemas/SheetStatus' }
+        rollNumber: { type: [string, 'null'] }
+        candidateId: { type: [string, 'null'], format: uuid }
+        answers: { type: [string, 'null'] }
+        unsure: { type: [array, 'null'], items: { type: integer } }
+        reviewed: { type: integer }
+        flagReason: { type: [string, 'null'], examples: [ROLL_UNKNOWN, WRONG_CENTRE_OR_SHIFT, MARKED_ABSENT] }
+        duplicatePuts: { type: integer }
+        reviewLeaseUntil: { type: [string, 'null'], format: date-time }
+        reviewedBy: { type: [string, 'null'] }
+        receivedAt: { type: string, format: date-time }
+        decidedAt: { type: [string, 'null'], format: date-time }
+
+    # ---------------- evaluation
+    KeyStage:
+      type: string
+      enum: [PROVISIONAL, FINAL]
+    AnswerKey:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        examId: { type: string }
+        shift: { type: integer }
+        version: { type: integer }
+        stage: { $ref: '#/components/schemas/KeyStage' }
+        entries:
+          type: array
+          description: 150 entries, one per question.
+          items:
+            type: object
+            properties:
+              accepted: { type: array, items: { type: string, enum: [A, B, C, D] } }
+              dropped: { type: boolean }
+        reason: { type: string }
+        createdBy: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+    ScoringRun:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        examId: { type: string }
+        shift: { type: integer }
+        keyId: { type: string, format: uuid }
+        keyVersion: { type: integer }
+        keyStage: { $ref: '#/components/schemas/KeyStage' }
+        status: { type: string, enum: [RUNNING, DONE, SUPERSEDED] }
+        chunkCount: { type: integer }
+        sheetCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
+        scored: { type: integer, description: 'Sheet scores written so far.' }
+    ObjectionStatus:
+      type: string
+      enum: [AWAITING_PAYMENT, PAID, UPHELD, REJECTED]
+    Objection:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        examId: { type: string }
+        candidateId: { type: string, format: uuid }
+        shift: { type: integer }
+        question: { type: integer }
+        claimed: { type: string, enum: [A, B, C, D] }
+        keyVersion: { type: integer, description: 'The provisional key version objected to.' }
+        amountPaise: { type: integer, examples: [10000] }
+        status: { $ref: '#/components/schemas/ObjectionStatus' }
+        orderId: { type: [string, 'null'], format: uuid }
+        paidAt: { type: [string, 'null'], format: date-time }
+        decidedKeyVersion: { type: [integer, 'null'] }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+    MarksVersion:
+      type: object
+      properties:
+        normalisationVersion: { type: integer }
+        final: { type: boolean }
+        keyVersion: { type: integer }
+        keyStage: { $ref: '#/components/schemas/KeyStage' }
+        raw: { type: string, description: 'Decimal string.' }
+        normalised: { type: string, description: 'Decimal string.' }
+        shiftStats: { type: object, additionalProperties: true }
+        overallStats: { type: object, additionalProperties: true }
+        sheetId: { type: string }
+        runId: { type: string, format: uuid }
+        keyReason: { type: string }
+    MarksExplanation:
+      type: object
+      properties:
+        candidateId: { type: string, format: uuid }
+        rollNumber: { type: [string, 'null'] }
+        shift: { type: integer }
+        current: { $ref: '#/components/schemas/MarksVersion' }
+        previous:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/MarksVersion'
+        rawChange: { type: [string, 'null'], description: 'Signed, two decimals.' }
+        normalisedChange: { type: [string, 'null'] }
+        questions:
+          type: array
+          description: Questions whose key differs between previous and current.
+          items:
+            type: object
+            properties:
+              question: { type: integer }
+              yourAnswer: { type: string }
+              keyBefore: { type: string }
+              keyAfter: { type: string }
+              marksBefore: { type: string }
+              marksAfter: { type: string }
+              why: { type: string }
+        provenance:
+          oneOf:
+            - type: 'null'
+            - type: object
+              properties:
+                sheetId: { type: string }
+                imageKey: { type: string }
+                imageSha256: { type: string }
+
+    # ---------------- results
+    GateReport:
+      type: object
+      required: [ok, failures, normVersionNo, shifts]
+      properties:
+        ok: { type: boolean }
+        failures: { type: array, items: { type: string } }
+        normVersionNo: { type: [integer, 'null'] }
+        shifts:
+          type: array
+          items:
+            type: object
+            properties:
+              shift: { type: integer }
+              keyStage: { type: [string, 'null'], enum: [PROVISIONAL, FINAL, null] }
+              scored: { type: [integer, 'null'] }
+              accepted: { type: [integer, 'null'] }
+    ResultRevision:
+      type: object
+      properties:
+        examId: { type: string }
+        revNo: { type: integer }
+        normVersionId: { type: string, format: uuid }
+        normVersionNo: { type: integer }
+        status: { type: string, enum: [STAGED, PUBLISHED] }
+        publishAt: { type: string, format: date-time }
+        reason: { type: string }
+        contentHash: { type: string }
+        objectKey: { type: string }
+        count: { type: integer }
+        createdBy: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+        publishedAt: { type: [string, 'null'], format: date-time }
+    MeritEntry:
+      type: object
+      properties:
+        examId: { type: string }
+        revNo: { type: integer }
+        candidateId: { type: string, format: uuid }
+        rollNumber: { $ref: '#/components/schemas/RollNumber' }
+        shift: { type: integer }
+        raw: { type: string }
+        normalised: { type: string }
+        rank: { type: integer }
+    DepartmentSelectionChanged:
+      type: object
+      description: (Planned, not implemented.) Body of the department webhook and of each feed event.
+      x-status: planned
+      required: [eventId, seq, examId, revisionNo, deptId, changes, reason]
+      properties:
+        eventId: { type: string, format: uuid }
+        seq: { type: integer, minimum: 1, description: 'Per-department sequence number, increasing by one.' }
+        examId: { type: string }
+        revisionNo: { type: integer }
+        deptId: { type: string }
+        changes:
+          type: array
+          items:
+            type: object
+            required: [candidateId, rollNumber, change, rank]
+            properties:
+              candidateId: { type: string, format: uuid }
+              rollNumber: { $ref: '#/components/schemas/RollNumber' }
+              change: { type: string, enum: [SELECTED, WITHDRAWN] }
+              rank: { type: integer }
+        reason: { type: string }
+
+    # ---------------- notification
+    Channel:
+      type: string
+      enum: [SMS, WHATSAPP]
+    NotificationKind:
+      type: string
+      enum: [ADMIT_CARD_REISSUED, RESULT_PUBLISHED, RESULT_REVISED]
+    NotificationStatus:
+      type: string
+      enum: [PENDING, DELIVERED, UNREACHED]
+    DeliveryStatus:
+      type: string
+      enum: [QUEUED, SENDING, SENT, UNKNOWN, DELIVERED, FAILED, EXPIRED]
+    OpsAlert:
+      type: object
+      properties:
+        eventId: { type: string, format: uuid }
+        severity: { type: string, examples: [critical] }
+        source: { type: string, examples: [payment] }
+        code: { type: string, examples: [FEE_DOUBLE_CAPTURE] }
+        message: { type: string }
+        details: { type: [object, 'null'], additionalProperties: true }
+        traceId: { type: string }
+        raisedAt: { type: string, format: date-time }
+        acknowledgedAt: { type: [string, 'null'], format: date-time }
+        acknowledgedBy: { type: [string, 'null'] }
+    VendorReceipt:
+      type: object
+      required: [clientRef, status]
+      properties:
+        clientRef: { type: string, format: uuid, description: 'Our delivery id, sent to the vendor with the message.' }
+        status:
+          type: string
+          description: DELIVERED and FAILED are applied; other values are accepted and ignored.
+          examples: [DELIVERED, FAILED]
+        messageId: { type: string, description: 'Vendor''s message id; ignored.' }
+        channel: { type: string, description: 'Ignored.' }
+        at: { type: string, format: date-time, description: 'Ignored.' }
+    CandidateNotification:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        kind: { $ref: '#/components/schemas/NotificationKind' }
+        status: { $ref: '#/components/schemas/NotificationStatus' }
+        deliveredVia: { type: [string, 'null'], enum: [SMS, WHATSAPP, null] }
+        deliveredAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        sends:
+          type: array
+          items:
+            type: object
+            properties:
+              channel: { $ref: '#/components/schemas/Channel' }
+              status: { $ref: '#/components/schemas/DeliveryStatus' }
+              sentAt: { type: [string, 'null'], format: date-time }
+              finishedAt: { type: [string, 'null'], format: date-time }
+              error: { type: [string, 'null'] }
+
+    # ---------------- lookup
+    ResultNotYetPublished:
+      type: object
+      required: [status, publishAt]
+      properties:
+        status: { type: string, const: NOT_YET_PUBLISHED }
+        publishAt: { type: [string, 'null'], format: date-time, description: 'Earliest staged publish time, if any.' }
+    ResultPublished:
+      type: object
+      required: [status, result, history]
+      properties:
+        status: { type: string, const: PUBLISHED }
+        result:
+          type: object
+          description: The latest visible revision's document for this candidate.
+          properties:
+            rollNumber: { $ref: '#/components/schemas/RollNumber' }
+            name: { type: string }
+            shift: { type: integer }
+            raw: { type: string }
+            normalised: { type: string }
+            wrong: { type: integer, description: 'Wrong answers (merit tie-break).' }
+            rank: { type: integer }
+            of: { type: integer, description: 'Candidates ranked.' }
+            revNo: { type: integer }
+            publishAt: { type: string, format: date-time }
+            reason: { type: string }
+            normVersionNo: { type: integer }
+        history:
+          type: array
+          description: Earlier visible revisions, newest first.
+          items:
+            type: object
+            properties:
+              revNo: { type: integer }
+              publishAt: { type: string, format: date-time }
+              raw: { type: string }
+              normalised: { type: string }
+              rank: { type: integer }
+              reason: { type: string }
