@@ -29,6 +29,8 @@ export interface Broker {
   /** Publish many messages, then wait once for all confirms. */
   publishMany(messages: OutgoingMessage[]): Promise<void>;
   consume(queue: string, handler: MessageHandler, options?: ConsumeOptions): Promise<Consumer>;
+  /** Raise an operational alert (best-effort, straight to the events exchange). */
+  alert(alert: AlertInput): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -131,6 +133,9 @@ export async function connectBroker(url: string, opts: { timeoutMs?: number; exi
       };
       consumers.add(consumer);
       return consumer;
+    },
+    async alert(alert) {
+      await publishAlert(publishChannel, alert);
     },
     async close() {
       closing = true;

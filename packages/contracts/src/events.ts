@@ -30,7 +30,62 @@ export function defineEvent<const V extends Record<number, z.ZodType>, const L e
   return def;
 }
 
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
 export const EVENTS = {
+  'application.submitted': defineEvent({
+    producer: 'application',
+    description: 'A candidate submitted their application. State-based: carries the full application and its version.',
+    versions: {
+      1: z.object({
+        applicationId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        name: z.string(),
+        dob: isoDate,
+        phone: z.string(),
+        whatsappOptIn: z.boolean(),
+        districtPrefs: z.array(z.string()).length(3),
+        accessibility: z.object({ groundFloor: z.boolean(), scribe: z.boolean() }),
+        deptPrefs: z.array(z.string()),
+        feeWaiver: z.boolean(),
+        submittedAt: z.string(),
+        version: z.number().int().positive(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'application.photo_updated': defineEvent({
+    producer: 'application',
+    description: 'A candidate uploaded a new photo. photoVersion only increases; consumers keep the highest.',
+    versions: {
+      1: z.object({
+        applicationId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        photoKey: z.string(),
+        photoSha256: z.string(),
+        photoVersion: z.number().int().positive(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'payment.fee_cleared': defineEvent({
+    producer: 'payment',
+    description: 'The exam fee is settled for a candidate: paid exactly once, or waived. Emitted once per candidate.',
+    versions: {
+      1: z.object({
+        candidateId: z.string().uuid(),
+        applicationId: z.string().uuid(),
+        mode: z.enum(['PAID', 'WAIVED']),
+        orderId: z.string().uuid().nullable(),
+        amountPaise: z.number().int().nonnegative(),
+        clearedAt: z.string(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
   'platform.ping': defineEvent({
     producer: 'gateway',
     description: 'Self-test broadcast: every subscribed service records it, proving outbox → broker → inbox and tracing.',
