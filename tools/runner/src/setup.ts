@@ -59,11 +59,13 @@ export function centresFor(n: number) {
   ]);
 }
 
-export async function createCentres(sys: System, examId: string, n: number): Promise<{ centres: number; seats: number }> {
+export type CentreLayout = ReturnType<typeof centresFor>;
+
+export async function createCentres(sys: System, examId: string, n: number, layout: CentreLayout = centresFor(n)): Promise<{ centres: number; seats: number }> {
   return expectStatus(
     await sys.api<{ centres: number; seats: number }>('POST', `/api/allocation/admin/exams/${examId}/centres`, {
       token: await sys.admin(),
-      body: { centres: centresFor(n) },
+      body: { centres: layout },
     }),
     201,
   );
@@ -138,10 +140,11 @@ export async function allocatedExam(
   examId: string,
   random: () => number,
   n: number,
-  opts: { extraEligible?: number } = {},
+  opts: { extraEligible?: number; layout?: CentreLayout; shapeApps?: (apps: BulkApplication[]) => void } = {},
 ): Promise<{ apps: BulkApplication[]; eligible: number }> {
-  await createCentres(sys, examId, n + (opts.extraEligible ?? 0));
+  await createCentres(sys, examId, n + (opts.extraEligible ?? 0), opts.layout);
   const apps = makeApplications(random, n);
+  opts.shapeApps?.(apps);
   await submitApplications(sys, examId, apps);
   const eligible = apps.filter((a) => a.feeWaiver).length + (opts.extraEligible ?? 0);
   await waitEligible(sys, examId, eligible);

@@ -6,6 +6,7 @@ import {
   type ServiceContext,
   assertSelf,
   badRequest,
+  conflict,
   enqueueJobs,
   logger,
   notFound,
@@ -17,6 +18,7 @@ import {
   uuidv7,
 } from '@ph/common';
 import { candidates, centres, feeClearances, runs } from './db/schema.ts';
+import { CancelError, cancelCentre } from './cancel.ts';
 import { executeRun, lockExam } from './run.ts';
 
 /**
@@ -117,6 +119,18 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
       return { centres: inserted.length, seats: seatsRes.rowCount ?? 0 };
     });
     res.status(201).json(result);
+  });
+
+  // Cancel a centre after allocation: its candidates move (same shift), nobody else does (scenario 3).
+  app.post('/admin/exams/:examId/centres/:centreId/cancel', requireRole('admin'), async (req: Request, res: Response) => {
+    const examId = String(req.params.examId);
+    const centreId = String(req.params.centreId);
+    try {
+      res.json(await db.transaction((tx) => cancelCentre(tx, examId, centreId)));
+    } catch (err) {
+      if (err instanceof CancelError) throw conflict(err.message, err.details);
+      throw err;
+    }
   });
 
   app.get('/admin/exams/:examId/allocation/summary', requireRole('admin', 'helpdesk'), async (req: Request, res: Response) => {
