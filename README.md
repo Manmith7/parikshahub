@@ -13,7 +13,7 @@ A recruitment exam platform for one exam cycle of 9 lakh candidates. It covers:
 It is built as services that own their data and talk through events and work queues. The invariants the brief cares about (no double charge, no overfilled centre, no lost or double-scored sheet, at most one message per channel, and the rest) are enforced by database constraints. They are checked by a scenario runner that injects the failures.
 
 - **Live URL:** none. The hiring team confirmed no deployment is needed; the submission runs locally with the one command below. (Deployment steps, for reference: [operations.md §1.2](docs/operations.md#12-public-deployment).)
-- **Walkthrough video (≤ 3 min):** _link to be added_
+- **Walkthrough video (≤ 3 min):** https://drive.google.com/file/d/1S_7MNg9VTk_Px3nVf-wh9W-hKULPU29P/view?usp=sharing
 - **Stack:**
   - React + Vite;
   - Node.js 26 + Express + TypeScript;
