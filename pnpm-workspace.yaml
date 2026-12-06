@@ -3,6 +3,7 @@ packages:
   - services/*
   - apps/*
   - tools/*
+  - simulators/*
 
 # One version of each shared dependency across the monorepo.
 catalog:

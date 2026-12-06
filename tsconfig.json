@@ -3,6 +3,7 @@
   "include": [
     "packages/*/src/**/*.ts",
     "services/*/src/**/*.ts",
+    "simulators/*/src/**/*.ts",
     "tools/*/src/**/*.ts",
     "tests/**/*.ts"
   ]
