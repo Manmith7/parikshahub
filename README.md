@@ -12,7 +12,7 @@ A recruitment exam platform for one exam cycle of 9 lakh candidates. It covers:
 
 It is built as services that own their data and talk through events and work queues. The invariants the brief cares about (no double charge, no overfilled centre, no lost or double-scored sheet, at most one message per channel, and the rest) are enforced by database constraints. They are checked by a scenario runner that injects the failures.
 
-- **Live URL:** not deployed. See [operations.md §1.2](docs/operations.md#12-public-deployment) for the steps.
+- **Live URL:** none. The hiring team confirmed no deployment is needed; the submission runs locally with the one command below. (Deployment steps, for reference: [operations.md §1.2](docs/operations.md#12-public-deployment).)
 - **Walkthrough video (≤ 3 min):** _link to be added_
 - **Stack:**
   - React + Vite;
@@ -111,7 +111,16 @@ docker compose --profile load run --rm load                               # peak
 PEAK_RPS=3000 STEP_SECONDS=30 docker compose --profile load run --rm load   # find where it struggles
 ```
 
-The numbers, and what breaks first, are in [docs/operations.md](docs/operations.md#3-result-day).
+Measured on one laptop (10 cores, 16 GB, Docker Desktop), through the gateway, every run with 0 errors:
+
+| Run | Requests | Avg/s over the ramp | p95 | p99 |
+|---|---|---|---|---|
+| Peak 1,500/s | 93,500 | 779 | 15.0 ms | 52.6 ms |
+| Peak 3,000/s, 2 lookup replicas | — | 1,538 | 12.1 ms | 88.1 ms |
+| Target 5,000/s, 2 lookup replicas (k6 could not keep up) | 246,313 | 2,052 | 200 ms | 381 ms |
+| Peak 1,500/s with `evaluation`, `scoring-worker`, `results` stopped | 92,954 | 775 | 12.5 ms | 77.9 ms |
+
+The full table, CPU use, what breaks first and the sizing for 20 lakh visitors in the first hour are in [docs/operations.md](docs/operations.md#3-result-day).
 
 ## Scale, kill, restart
 

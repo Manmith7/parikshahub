@@ -28,9 +28,9 @@ The whole platform is one `docker compose` project (see the README for one-comma
 
 ### 1.2 Public deployment
 
-**Not deployed.** There is no public URL in this submission: I ran out of time to provision a host. Everything in this document was measured on a local `docker compose` stack.
+**Not deployed, by agreement.** The hiring team confirmed that this take-home needs no public deployment or live link: it is run locally from a fresh clone with one command (see the README). Everything in this document was measured on that local `docker compose` stack.
 
-Deploying the same stack to one VM takes these steps:
+For reference, deploying the same stack to one VM takes these steps:
 1. **Host.** 4+ vCPU and 16 GB, with Docker installed.
 2. **Code.** `git clone`, then `cp .env.example .env` and set:
    - every password and secret;
@@ -133,12 +133,12 @@ From the latest scenario runs (seed 42):
 
 | Run | Requests/s (avg over run) | p50 | p95 | p99 | max | errors |
 |---|---|---|---|---|---|---|
-| Peak 1,500/s | ≈ 770 | — | 10.4 ms | — | — | 0 |
+| Peak 1,500/s | 779 | 0.6 ms | 15.0 ms | 52.6 ms | 267 ms | 0 (93,500 requests, 0 dropped) |
 | Peak 3,000/s, 2 lookup replicas | 1,538 | 0.5 ms | 12.1 ms | 88.1 ms | 351 ms | 0 |
-| Target 5,000/s | ≈ 2,300 achieved | | | | | 0 |
+| Target 5,000/s, 2 lookup replicas | 2,052 (k6 dropped 47,442 planned requests: it could not keep up) | 4.0 ms | 200 ms | 381 ms | 1,147 ms | 0 (246,313 requests) |
 | Peak 1,500/s with `evaluation`, `scoring-worker` and `results` stopped | 775 | 0.6 ms | 12.5 ms | 77.9 ms | 496 ms | 0 (92,954 requests, 100% checks passed) |
 
-The last row shows result lookups do not depend on the scoring or results services: they are served from the Redis read model through the gateway.
+The averages are over the whole ramp, including the low early steps. At the 5,000/s target, k6 and the platform share the laptop's 10 cores, and latency rises with CPU contention; no request failed. The row with services stopped shows result lookups do not depend on the scoring or results services: they are served from the Redis read model through the gateway.
 
 At 3,000/s the CPU use was:
 
@@ -150,7 +150,7 @@ At 3,000/s the CPU use was:
 | k6 | ≈ 46% |
 
 **What breaks first.**
-- **On this laptop:** the load generator itself. Asked for 5,000/s, k6 delivered about 2,300/s while every platform container still had headroom.
+- **On this laptop:** the load generator itself. Asked for 5,000/s, k6 averaged about 2,050/s over the ramp and dropped 47,442 planned requests. With k6 and the platform sharing the same 10 cores, latency rose (p95 200 ms), but no request failed.
 - **In the platform:** the single `gateway` process. It is the busiest container (it proxies every request). Assuming linear CPU scaling, one gateway process saturates at roughly 4,500 requests/s (an estimate).
 - **Fix:** run several gateways behind the load balancer, or route `/api/lookup/*` straight from the load balancer to the `lookup` replicas. Each `lookup` replica would saturate at roughly 6,000 requests/s; Redis is far from its limit.
 

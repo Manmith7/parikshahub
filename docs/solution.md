@@ -333,16 +333,15 @@ Honest list, roughly by importance.
 6. **The provisional result isn't shown to candidates.** The C7 default allows showing their own provisional raw marks; only the explanation after the final key is built.
 7. **Old exams created before a contract change** can dead-letter events their consumers now expect (for example notifications planned for revisions of exams seeded before the notification service subscribed). A fresh stack has none.
 8. **The outbox and inbox tables are never pruned.** Production needs a retention job after archiving.
-9. **Not deployed at a public URL.** The stack runs from a fresh clone with one command. operations.md §1.2 lists the deployment steps.
-10. **Test-only switches** (`ALLOW_CLOCK_CONTROL`, `ALLOW_FAULTS`, admin-issued test candidate tokens) default to on, so scenarios can run against any environment. A real deployment turns them off.
-11. **Single Postgres, RabbitMQ and Redis nodes** in compose. operations.md describes the production shape.
-12. **Smaller gaps found in review:**
+9. **Test-only switches** (`ALLOW_CLOCK_CONTROL`, `ALLOW_FAULTS`, admin-issued test candidate tokens) default to on, so scenarios can run against any environment. A real deployment turns them off.
+10. **Single Postgres, RabbitMQ and Redis nodes** in compose. operations.md describes the production shape.
+11. **Smaller gaps found in review:**
     - An event of an unknown version goes to the DLQ with an alert; there is no separate "parked" queue.
     - There is no DLQ replay tool (replay by hand through the RabbitMQ UI).
     - A durable timer that fails 10 times is marked failed without an alert.
     - The `FEE_DOUBLE_CAPTURE` alert is published from inside the transaction, so it could fire for a transaction that then rolls back. The ledger row is still correct.
     - `payment.refund_completed` and `allocation.run_committed` have no consumer yet.
-13. **Scale.** Scenarios run at 1% scale by default (`SCENARIO_SCALE`). The allocator is proven at full scale in memory. The DB-backed paths have been run up to the sizes listed above, not at 9 lakh.
+12. **Scale.** Scenarios run at 1% scale by default (`SCENARIO_SCALE`). The allocator is proven at full scale in memory. The DB-backed paths have been run up to the sizes listed above, not at 9 lakh.
 
 ---
 
