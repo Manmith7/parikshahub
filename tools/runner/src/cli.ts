@@ -1,6 +1,6 @@
 import { closeChecker } from './checker.ts';
 import { type ScenarioResult, runScenario } from './scenario.ts';
-import { SCENARIOS, findScenario } from './scenarios/index.ts';
+import { ON_DEMAND, SCENARIOS, findScenario } from './scenarios/index.ts';
 
 /**
  * Scenario runner. Runs scenarios end to end against the live system, injecting faults,
@@ -26,6 +26,7 @@ async function main(): Promise<number> {
   const [command, target] = process.argv.slice(2);
   if (command === 'list' || !command) {
     for (const s of SCENARIOS) console.log(`${s.id.padStart(3)}  ${s.title}`);
+    for (const s of ON_DEMAND) console.log(`${s.id.padStart(3)}  ${s.title}  (by id only: needs compose.mixed-versions.yml)`);
     return 0;
   }
   if (command !== 'scenario' || !target) {

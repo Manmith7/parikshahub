@@ -177,7 +177,7 @@ export async function executeRun(db: Database, job: RunJob, opts: { allowFaults:
           examId: run.examId,
           aggregateId: a.candidateId,
           aggregateVersion: 1,
-          payload: { candidateId: a.candidateId, assignmentVersion: 1, seat: seatPayload(seat), reason: 'INITIAL' as const, urgent: false },
+          payload: { candidateId: a.candidateId, assignmentVersion: 1, seat: seatPayload(seat), reason: 'INITIAL' as const, priority: 'NORMAL' as const },
         })),
       );
       await emitEvent(tx, {

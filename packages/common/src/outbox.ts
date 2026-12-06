@@ -63,6 +63,18 @@ export async function emitEvents<E extends EventType>(tx: DbOrTx, inputs: EmitIn
   return ids;
 }
 
+let pins: Map<string, number> | undefined;
+function producerPins(): Map<string, number> {
+  if (!pins) {
+    pins = new Map();
+    for (const part of (process.env.CONTRACT_PINS ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+      const [type, version] = part.split('@');
+      if (type && Number.isInteger(Number(version))) pins.set(type, Number(version));
+    }
+  }
+  return pins;
+}
+
 function buildEventRows<E extends EventType>(input: EmitInput<E>): { eventId: string; rows: OutboxInsert[] } {
   const def = eventDefinition(input.type);
   const payload = parsePayload(input.type, def.latest, input.payload);
@@ -72,7 +84,11 @@ function buildEventRows<E extends EventType>(input: EmitInput<E>): { eventId: st
   const traceId = ctx?.traceId ?? newTraceId();
   const occurredAt = clock.now(examId).toISOString();
 
-  const rows: OutboxInsert[] = def.publish.map((version) => {
+  // A process pinned to an older version (CONTRACT_PINS) behaves like an older build: it
+  // publishes only the versions that build knew, so newer consumers must upcast its events.
+  const pin = producerPins().get(input.type);
+  const versions = pin === undefined ? def.publish : def.publish.filter((v) => v <= pin);
+  const rows: OutboxInsert[] = versions.map((version) => {
     const versionPayload =
       version === def.latest
         ? payload

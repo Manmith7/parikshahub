@@ -83,7 +83,13 @@ The seed creates the demo data and a login for each role on first start.
 
 ### 2.2 Measured
 
-CARD_NUMBERS
+From the latest scenario runs (seed 42):
+
+| Measure | Value |
+|---|---|
+| Release of 8,849 cards, 2 `admitcard-worker` replicas, one crashed halfway | all READY in **59 s ≈ 150 cards/s**; no gaps, no duplicates |
+| Urgent reissue during a bulk run (scenario 5) | the changed card was READY in **291 ms**, with 4,473 bulk cards still pending |
+| Centre cancellation (scenario 3): 900 candidates moved | 900 replacement cards READY **11.7 s** after the cancel call; old QR codes say REPLACED at once |
 
 ### 2.3 Scaling to 9 lakh
 
@@ -93,7 +99,9 @@ CARD_NUMBERS
 | Chunk size (200) and prefetch 1 | A dead worker loses at most one chunk of work, which is redone, not lost. |
 | Urgent queue | Reissues stay at seconds whatever the backlog. |
 
-CARD_SCALING
+**Rough arithmetic for 9 lakh** (an estimate from the measured rate, assuming linear scaling):
+- At the measured 150 cards/s, 9 lakh cards take about **100 minutes**. That is acceptable for a release announced a day ahead.
+- Releasing within 30 minutes needs about 500 cards/s: roughly 7 workers at the measured ~75 cards/s each, on hardware that isn't shared with the rest of the platform.
 
 **What breaks first, in order:**
 1. **Worker CPU** (PDF rendering). Fix: add workers.

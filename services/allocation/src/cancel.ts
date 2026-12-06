@@ -119,7 +119,7 @@ export async function cancelCentre(tx: Tx, examId: string, centreId: string): Pr
       examId,
       aggregateId: m.candidateId,
       aggregateVersion: m.version,
-      payload: { candidateId: m.candidateId, assignmentVersion: m.version, seat: seatPayload(m.seat), reason: 'CENTRE_CANCELLED' as const, urgent: true },
+      payload: { candidateId: m.candidateId, assignmentVersion: m.version, seat: seatPayload(m.seat), reason: 'CENTRE_CANCELLED' as const, priority: 'URGENT' as const },
     })),
   );
   logger.info({ examId, centreId, moved: moves.length, activated, byShift }, 'centre cancelled; candidates moved');
@@ -180,7 +180,7 @@ export async function placeLate(tx: Tx, examId: string, candidateId: string): Pr
     examId,
     aggregateId: candidateId,
     aggregateVersion: 1,
-    payload: { candidateId, assignmentVersion: 1, seat: seatPayload(seat), reason: 'INITIAL', urgent: true },
+    payload: { candidateId, assignmentVersion: 1, seat: seatPayload(seat), reason: 'INITIAL', priority: 'URGENT' },
   });
   logger.info({ examId, candidateId, centreId: a.centreId, shift: a.shift }, 'late-eligible candidate placed');
   return 'placed';

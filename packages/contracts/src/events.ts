@@ -32,6 +32,23 @@ export function defineEvent<const V extends Record<number, z.ZodType>, const L e
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
+const seatChangedV1 = z.object({
+  candidateId: z.string().uuid(),
+  assignmentVersion: z.number().int().positive(),
+  seat: z.object({
+    centreId: z.string(),
+    centreName: z.string(),
+    district: z.string(),
+    shift: z.number().int().min(1).max(3),
+    seatNo: z.number().int().positive(),
+    groundFloor: z.boolean(),
+    scribeRoom: z.boolean(),
+  }),
+  reason: z.enum(['INITIAL', 'CENTRE_CANCELLED']),
+  /** Reissues must not wait behind bulk work. */
+  urgent: z.boolean(),
+});
+
 export const EVENTS = {
   'application.submitted': defineEvent({
     producer: 'application',
@@ -121,27 +138,19 @@ export const EVENTS = {
   'allocation.seat_assignment_changed': defineEvent({
     producer: 'allocation',
     description:
-      'A candidate\'s seat was assigned or moved. State-based: assignmentVersion only increases; consumers keep the highest.',
+      'A candidate\'s seat was assigned or moved. State-based: assignmentVersion only increases; consumers keep the highest. ' +
+      'v2 (breaking) replaced the boolean `urgent` with `priority`; during the migration window both versions are published under one eventId.',
     versions: {
-      1: z.object({
-        candidateId: z.string().uuid(),
-        assignmentVersion: z.number().int().positive(),
-        seat: z.object({
-          centreId: z.string(),
-          centreName: z.string(),
-          district: z.string(),
-          shift: z.number().int().min(1).max(3),
-          seatNo: z.number().int().positive(),
-          groundFloor: z.boolean(),
-          scribeRoom: z.boolean(),
-        }),
-        reason: z.enum(['INITIAL', 'CENTRE_CANCELLED']),
-        /** Reissues must not wait behind bulk work. */
-        urgent: z.boolean(),
+      1: seatChangedV1,
+      2: seatChangedV1.omit({ urgent: true }).extend({
+        /** Reissues (URGENT) must not wait behind bulk work (NORMAL). */
+        priority: z.enum(['URGENT', 'NORMAL']),
       }),
     },
-    latest: 1,
-    publish: [1],
+    latest: 2,
+    publish: [1, 2],
+    upcast: { 1: (p: z.output<typeof seatChangedV1>) => { const { urgent, ...rest } = p; return { ...rest, priority: urgent ? 'URGENT' : 'NORMAL' }; } },
+    downcast: { 2: (p: Omit<z.output<typeof seatChangedV1>, 'urgent'> & { priority: 'URGENT' | 'NORMAL' }) => { const { priority, ...rest } = p; return { ...rest, urgent: priority === 'URGENT' }; } },
   }),
   'allocation.run_committed': defineEvent({
     producer: 'allocation',
@@ -342,7 +351,7 @@ export const EVENTS = {
 export type EventType = keyof typeof EVENTS;
 type Def<E extends EventType> = (typeof EVENTS)[E];
 export type EventVersion<E extends EventType> = keyof Def<E>['versions'] & number;
-export type PayloadOf<E extends EventType, V extends EventVersion<E> = Def<E>['latest']> = z.output<
+export type PayloadOf<E extends EventType, V extends EventVersion<E> = Extract<Def<E>['latest'], EventVersion<E>>> = z.output<
   Def<E>['versions'][V]
 >;
 

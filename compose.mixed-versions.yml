@@ -1,0 +1,17 @@
+# Scenario 17: run part of the platform as an OLDER build of one event contract, next to the
+# new build. allocation.seat_assignment_changed changed shape in v2 (`urgent` became `priority`).
+#
+#   docker compose -f docker-compose.yml -f compose.mixed-versions.yml up -d allocation-worker scan
+#   docker compose --profile tools run --rm runner scenario 17
+#   docker compose up -d allocation-worker scan        # "upgrade" them; scan drains its v2 queue
+#
+# - allocation-worker (old producer): publishes v1 only, so new consumers must upcast its events.
+# - scan (old consumer): reads only the v1 queue; the new producer's v2 copies wait for its upgrade.
+# - allocation api and admitcard stay on the new build (v1 + v2 published, v2 read).
+services:
+  allocation-worker:
+    environment:
+      CONTRACT_PINS: allocation.seat_assignment_changed@1
+  scan:
+    environment:
+      CONTRACT_PINS: allocation.seat_assignment_changed@1
