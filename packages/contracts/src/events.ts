@@ -86,6 +86,38 @@ export const EVENTS = {
     latest: 1,
     publish: [1],
   }),
+  'payment.objection_fee_paid': defineEvent({
+    producer: 'payment',
+    description: 'The ₹100 fee for one answer-key objection was captured. Emitted once per objection.',
+    versions: {
+      1: z.object({
+        objectionId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        orderId: z.string().uuid(),
+        amountPaise: z.number().int().positive(),
+        /** When the order was opened, on the exam clock: an order opened in the window counts. */
+        orderedAt: z.string(),
+        paidAt: z.string(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'payment.refund_completed': defineEvent({
+    producer: 'payment',
+    description: 'An upheld objection\'s fee was refunded by the gateway. Emitted once per objection.',
+    versions: {
+      1: z.object({
+        objectionId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        refundId: z.string().uuid(),
+        gatewayRefundId: z.string(),
+        amountPaise: z.number().int().positive(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
   'allocation.seat_assignment_changed': defineEvent({
     producer: 'allocation',
     description:
@@ -225,6 +257,39 @@ export const EVENTS = {
         keyVersion: z.number().int().positive(),
         keyStage: z.enum(['PROVISIONAL', 'FINAL']),
         sheets: z.number().int().nonnegative(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'evaluation.objection_created': defineEvent({
+    producer: 'evaluation',
+    description: 'A candidate objected to one question of the provisional key; it counts once its fee is paid.',
+    versions: {
+      1: z.object({
+        objectionId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        shift: z.number().int(),
+        question: z.number().int().min(1).max(150),
+        claimed: z.enum(['A', 'B', 'C', 'D']),
+        amountPaise: z.number().int().positive(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'evaluation.objection_decided': defineEvent({
+    producer: 'evaluation',
+    description: 'A paid objection was judged against the final key. UPHELD is final; a REJECTED one can still become UPHELD under a later final key.',
+    versions: {
+      1: z.object({
+        objectionId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        shift: z.number().int(),
+        question: z.number().int(),
+        outcome: z.enum(['UPHELD', 'REJECTED']),
+        keyVersion: z.number().int().positive(),
+        amountPaise: z.number().int().positive(),
       }),
     },
     latest: 1,

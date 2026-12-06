@@ -124,3 +124,33 @@ export const normalisedMarks = pgTable(
   },
   (t) => [primaryKey({ columns: [t.normId, t.candidateId] })],
 );
+
+/**
+ * Objections to a provisional key: one question each, ₹100 each (paid in the payment service).
+ * One per candidate per question. Only paid objections are judged; UPHELD is final, so a
+ * refund is asked for at most once; a REJECTED one can still be upheld by a later final key.
+ */
+export const objections = pgTable(
+  'objections',
+  {
+    id: uuid('id').primaryKey(),
+    examId: text('exam_id').notNull(),
+    candidateId: uuid('candidate_id').notNull(),
+    shift: integer('shift').notNull(),
+    question: integer('question').notNull(),
+    claimed: text('claimed').notNull(),
+    /** The provisional key version the objection was raised against. */
+    keyVersion: integer('key_version').notNull(),
+    amountPaise: integer('amount_paise').notNull(),
+    status: text('status', { enum: ['AWAITING_PAYMENT', 'PAID', 'UPHELD', 'REJECTED'] }).notNull(),
+    orderId: uuid('order_id'),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    decidedKeyVersion: integer('decided_key_version'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('objections_one_per_question_uq').on(t.examId, t.candidateId, t.question),
+    index('objections_shift_status_idx').on(t.examId, t.shift, t.status),
+  ],
+);

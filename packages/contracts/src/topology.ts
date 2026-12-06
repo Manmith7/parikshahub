@@ -35,11 +35,11 @@ export function retryExchange(tier: RetryTier): string {
 export const SUBSCRIPTIONS: Record<ServiceName, readonly EventType[]> = {
   gateway: [],
   application: ['platform.ping'],
-  payment: ['platform.ping', 'application.submitted'],
+  payment: ['platform.ping', 'application.submitted', 'evaluation.objection_created', 'evaluation.objection_decided'],
   allocation: ['platform.ping', 'application.submitted', 'payment.fee_cleared'],
   admitcard: ['platform.ping', 'application.submitted', 'application.photo_updated', 'allocation.seat_assignment_changed'],
   scan: ['platform.ping', 'allocation.seat_assignment_changed'],
-  evaluation: ['platform.ping', 'scan.sheet_accepted'],
+  evaluation: ['platform.ping', 'scan.sheet_accepted', 'payment.objection_fee_paid'],
   results: ['platform.ping', 'application.submitted', 'scan.shift_closed', 'evaluation.scoring_run_completed', 'evaluation.normalisation_computed'],
   notification: ['platform.ping', 'ops.alert', 'application.submitted', 'admitcard.reissued', 'results.revision_staged', 'results.revision_published'],
   lookup: ['platform.ping', 'admitcard.status_changed', 'results.revision_staged'],

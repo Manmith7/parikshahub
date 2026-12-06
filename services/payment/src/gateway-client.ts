@@ -16,6 +16,12 @@ export interface GatewayClient {
   findByReceipt(receipt: string): Promise<GatewayOrder | null>;
   /** 'cancelled' guarantees the order can no longer be captured. */
   cancel(gatewayOrderId: string): Promise<{ outcome: 'cancelled' } | { outcome: 'already_paid'; paymentId: string }>;
+  /**
+   * Refund a captured payment. The idempotency key makes a repeat (after a timeout or a lost
+   * response) return the first refund instead of making a second one. Throws when the outcome
+   * is unknown, so the caller retries with the same key.
+   */
+  refund(paymentId: string, amountPaise: number, idempotencyKey: string): Promise<{ id: string; status: string }>;
   verifySignature(rawBody: Buffer, signature: string | undefined): boolean;
 }
 
@@ -24,6 +30,7 @@ export function createGatewayClient(cfg: {
   notifyUrl: string;
   secret: string;
   createTimeoutMs: number;
+  refundTimeoutMs: number;
 }): GatewayClient {
   const call = async (path: string, init: RequestInit = {}, timeoutMs = 5_000) =>
     fetch(`${cfg.baseUrl}${path}`, {
@@ -61,6 +68,11 @@ export function createGatewayClient(cfg: {
       }
       if (!r.ok) throw new Error(`gateway cancel failed: HTTP ${r.status}`);
       return { outcome: 'cancelled' };
+    },
+    async refund(paymentId, amountPaise, idempotencyKey) {
+      const r = await call('/refunds', { method: 'POST', body: JSON.stringify({ paymentId, amount: amountPaise, idempotencyKey }) }, cfg.refundTimeoutMs);
+      if (!r.ok) throw new Error(`gateway refund failed: HTTP ${r.status}`);
+      return (await r.json()) as { id: string; status: string };
     },
     verifySignature(rawBody, signature) {
       if (!signature) return false;

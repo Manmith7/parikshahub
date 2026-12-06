@@ -96,5 +96,51 @@ export const ledger = pgTable(
       .on(t.examId, t.candidateId)
       .where(sql`${t.kind} = 'FEE_CHARGE'`),
     uniqueIndex('ledger_order_kind_idx').on(t.orderId, t.kind),
+    // One charge and at most one refund per objection, whatever order they came through.
+    uniqueIndex('ledger_one_objection_charge_idx')
+      .on(t.examId, t.ref)
+      .where(sql`${t.kind} = 'OBJECTION_CHARGE'`),
+    uniqueIndex('ledger_one_objection_refund_idx')
+      .on(t.examId, t.ref)
+      .where(sql`${t.kind} = 'OBJECTION_REFUND'`),
   ],
+);
+
+/** Objection fees owed, copied from evaluation.objection_created: what a checkout may charge for. */
+export const objectionFees = pgTable(
+  'objection_fees',
+  {
+    objectionId: uuid('objection_id').primaryKey(),
+    examId: text('exam_id').notNull(),
+    candidateId: uuid('candidate_id').notNull(),
+    amountPaise: integer('amount_paise').notNull(),
+    status: text('status', { enum: ['UNPAID', 'PAID'] }).notNull(),
+    paidOrderId: uuid('paid_order_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('objection_fees_candidate_idx').on(t.examId, t.candidateId)],
+);
+
+/**
+ * One refund per upheld objection (unique), created when the decision arrives. Its id is
+ * the idempotency key sent to the gateway on every attempt, so a retry after a timeout or a
+ * lost response can never refund twice.
+ */
+export const refunds = pgTable(
+  'refunds',
+  {
+    id: uuid('id').primaryKey(),
+    examId: text('exam_id').notNull(),
+    candidateId: uuid('candidate_id').notNull(),
+    objectionId: uuid('objection_id').notNull().unique(),
+    orderId: uuid('order_id').notNull(),
+    gatewayPaymentId: text('gateway_payment_id').notNull(),
+    amountPaise: integer('amount_paise').notNull(),
+    status: text('status', { enum: ['PENDING', 'DONE'] }).notNull(),
+    gatewayRefundId: text('gateway_refund_id'),
+    attempts: integer('attempts').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [index('refunds_exam_status_idx').on(t.examId, t.status)],
 );

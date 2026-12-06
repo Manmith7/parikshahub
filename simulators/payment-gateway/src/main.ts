@@ -49,12 +49,17 @@ const faultsSchema = z.object({
   staleStatus: z.boolean().default(false),
   /** Delay before answering POST /refunds. */
   refundDelayMs: z.number().int().min(0).max(60_000).default(0),
+  /** Share of refunds whose first request is processed but whose answer never arrives (connection cut). */
+  refundLostResponseRate: z.number().min(0).max(1).default(0),
+  /** Share of refunds whose first request fails with 503 before anything is processed. */
+  refundErrorRate: z.number().min(0).max(1).default(0),
 });
 type Faults = z.infer<typeof faultsSchema>;
 
 let faults: Faults = faultsSchema.parse({});
 const orders = new Map<string, Order>();
 const byReceipt = new Map<string, string>();
+const byPayment = new Map<string, string>();
 const refunds = new Map<string, Refund>();
 let held: Callback[] = [];
 const captures: { receipt: string; orderId: string; paymentId: string; at: string }[] = [];
@@ -142,6 +147,7 @@ function pay(o: Order | undefined, outcome: 'success' | 'failure', res: Response
   }
   o.status = 'paid';
   o.paymentId = `pay_${randomUUID().slice(0, 18)}`;
+  byPayment.set(o.paymentId, o.id);
   captures.push({ receipt: o.receipt, orderId: o.id, paymentId: o.paymentId, at: new Date().toISOString() });
   sendCallbacks(o, 'payment.captured');
   res.json({ ...o });
@@ -162,13 +168,29 @@ app.post('/orders/:id/cancel', (req: Request, res: Response) => {
   res.json(view(o));
 });
 
+/** Deterministic per key, so a fault hits the same refunds whatever the concurrency. */
+function hits(key: string, salt: string, rate: number): boolean {
+  if (rate <= 0) return false;
+  const h = createHmac('sha256', salt).update(key).digest();
+  return h.readUInt32BE(0) / 0x1_0000_0000 < rate;
+}
+const refundRequests = new Map<string, number>();
+
 app.post('/refunds', async (req: Request, res: Response) => {
   const body = z.object({ paymentId: z.string(), amount: z.number().int().positive(), idempotencyKey: z.string().min(1) }).parse(req.body);
+  const attempt = (refundRequests.get(body.idempotencyKey) ?? 0) + 1;
+  refundRequests.set(body.idempotencyKey, attempt);
+  if (attempt === 1 && hits(body.idempotencyKey, 'error', faults.refundErrorRate)) return void res.status(503).json({ error: 'temporarily_unavailable' });
+  const paidOrderId = byPayment.get(body.paymentId);
+  const payment = paidOrderId ? orders.get(paidOrderId) : undefined;
+  if (!payment || payment.status !== 'paid') return void res.status(404).json({ error: 'payment_not_found' });
   let r = refunds.get(body.idempotencyKey);
   if (!r) {
+    // A refund without the same key is a new refund: that is how a careless client refunds twice.
     r = { id: `rfnd_${randomUUID().slice(0, 18)}`, idempotencyKey: body.idempotencyKey, paymentId: body.paymentId, amount: body.amount, status: 'processed' };
     refunds.set(body.idempotencyKey, r);
   }
+  if (attempt === 1 && hits(body.idempotencyKey, 'lost', faults.refundLostResponseRate)) return void req.socket.destroy();
   if (faults.refundDelayMs > 0) await sleep(faults.refundDelayMs);
   res.json(r);
 });
@@ -204,7 +226,9 @@ app.get('/control/captures', (req: Request, res: Response) => {
   const receipt = req.query.receipt ? String(req.query.receipt) : undefined;
   res.json(receipt ? captures.filter((c) => c.receipt === receipt) : captures);
 });
-app.get('/control/refunds', (_req: Request, res: Response) => res.json([...refunds.values()]));
+app.get('/control/refunds', (_req: Request, res: Response) =>
+  res.json([...refunds.values()].map((r) => ({ ...r, requests: refundRequests.get(r.idempotencyKey) ?? 0 }))),
+);
 app.get('/healthz', (_req: Request, res: Response) => res.json({ ok: true, service: 'sim-payment-gateway' }));
 
 app.use((err: unknown, _req: Request, res: Response, _next: express.NextFunction) => {

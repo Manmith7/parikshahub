@@ -15,6 +15,13 @@
       "when": 1796532971439,
       "tag": "0001_fees",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796539787642,
+      "tag": "0002_objections_refunds",
+      "breakpoints": true
     }
   ]
 }

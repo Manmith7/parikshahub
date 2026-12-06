@@ -214,6 +214,17 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
     res.json({ examId, now: clock.now(key).toISOString(), offsetMs: clock.offsetMs(key) });
   });
 
+  // Test harness only (ALLOW_FAULTS): act as candidates created in bulk, who have no password,
+  // to drive candidate-facing endpoints (objections, payments) at scale.
+  app.post('/api/admin/test/candidate-tokens', requireRole('admin'), async (req: Request, res: Response) => {
+    if (!svc.config.ALLOW_FAULTS) throw new HttpError(403, 'test_tokens_disabled', 'Test tokens are disabled in this environment');
+    const body = parseInput(z.object({ candidateIds: z.array(z.string().uuid()).min(1).max(5_000) }), req.body);
+    const tokens: Record<string, string> = {};
+    for (const id of body.candidateIds) tokens[id] = await keyRing.sign({ sub: id, role: 'candidate', name: 'Test candidate' });
+    logger.warn({ count: body.candidateIds.length, by: principalOf(res).sub }, 'test candidate tokens issued');
+    res.json({ tokens });
+  });
+
   app.post('/api/admin/selftest', requireRole('admin'), async (req: Request, res: Response) => {
     const note = typeof req.body?.note === 'string' ? req.body.note.slice(0, 200) : 'self-test';
     const p = principalOf(res);

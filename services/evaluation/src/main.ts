@@ -14,7 +14,8 @@ import {
   requireRole,
   runService,
 } from '@ph/common';
-import { answerKeys, normalisationVersions, normalisedMarks, responses, scoringRuns, sheetScores } from './db/schema.ts';
+import { answerKeys, normalisationVersions, normalisedMarks, objections, responses, scoringRuns, sheetScores } from './db/schema.ts';
+import { fileObjections, objectionPaid } from './objections.ts';
 import { type KeyEntry, explainKeyChange } from './domain/score.ts';
 import { RENORMALISE_TASK, publishKey, renormaliseIn, scoreChunk } from './scoring.ts';
 
@@ -171,6 +172,47 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
     });
   });
 
+  // Objections (₹100 each, paid through the payment service).
+  const objectionBody = z.object({
+    objections: z
+      .array(z.object({ question: z.number().int().min(1).max(150), claimed: z.enum(['A', 'B', 'C', 'D']) }))
+      .min(1)
+      .max(150)
+      .refine((l) => new Set(l.map((o) => o.question)).size === l.length, 'One objection per question'),
+  });
+  app.post('/exams/:examId/objections', requireRole('candidate'), async (req: Request, res: Response) => {
+    const body = parseInput(objectionBody, req.body);
+    const rows = await db.transaction((tx) => fileObjections(tx, String(req.params.examId), principalOf(res).sub, body.objections));
+    res.status(201).json(rows);
+  });
+  app.get('/exams/:examId/objections', requireRole('candidate'), async (req: Request, res: Response) => {
+    res.json(
+      await db
+        .select()
+        .from(objections)
+        .where(and(eq(objections.examId, String(req.params.examId)), eq(objections.candidateId, principalOf(res).sub)))
+        .orderBy(asc(objections.question)),
+    );
+  });
+  app.get('/admin/exams/:examId/objections/summary', requireRole('admin', 'expert', 'finance', 'helpdesk'), async (req: Request, res: Response) => {
+    const examId = String(req.params.examId);
+    const rows = await db
+      .select({ shift: objections.shift, status: objections.status, n: sql<number>`count(*)::int` })
+      .from(objections)
+      .where(eq(objections.examId, examId))
+      .groupBy(objections.shift, objections.status);
+    const byStatus: Record<string, number> = {};
+    for (const r of rows) byStatus[r.status] = (byStatus[r.status] ?? 0) + r.n;
+    const mostContested = await db
+      .select({ shift: objections.shift, question: objections.question, n: sql<number>`count(*)::int`, upheld: sql<number>`(count(*) filter (where ${objections.status} = 'UPHELD'))::int` })
+      .from(objections)
+      .where(eq(objections.examId, examId))
+      .groupBy(objections.shift, objections.question)
+      .orderBy(desc(sql`count(*)`))
+      .limit(20);
+    res.json({ total: rows.reduce((a, r) => a + r.n, 0), byStatus, byShift: rows, mostContested });
+  });
+
   // Helpdesk: "why did my marks change between the provisional and the final result?"
   app.get('/admin/exams/:examId/candidates/:candidateId/marks', requireRole('admin', 'helpdesk', 'expert'), async (req: Request, res: Response) => {
     res.json(await explain(svc, String(req.params.examId), String(req.params.candidateId)));
@@ -200,6 +242,9 @@ await runService({
           imageSha256: payload.imageSha256,
         })
         .onConflictDoNothing();
+    },
+    'payment.objection_fee_paid': async ({ tx, envelope, payload }) => {
+      await objectionPaid(tx, envelope.examId!, payload);
     },
   },
   jobs: {

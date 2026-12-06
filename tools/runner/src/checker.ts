@@ -79,11 +79,73 @@ export async function checkInvariant1(sys: System, examId: string): Promise<Inva
   );
   invariant(events.rowCount === 0, `fee_cleared announced more than once for ${JSON.stringify(events.rows)}`);
 
+  const objections = await checkObjectionMoney(sys, examId, capturesRes.body);
   return {
-    invariant: '1 (fee charged at most once)',
+    invariant: '1 (fee charged at most once; upheld objection refunded exactly once)',
     ok: true,
-    detail: `${accounts.rowCount} fee accounts, ${[...perCandidate.values()].reduce((a, b) => a + b, 0)} gateway captures, no duplicates`,
+    detail: `${accounts.rowCount} fee accounts, ${[...perCandidate.values()].reduce((a, b) => a + b, 0)} gateway captures, no duplicates${objections}`,
   };
+}
+
+/**
+ * The objection half of invariant 1, judged against both the gateway's own records and ours:
+ * each objection charged at most once; every upheld objection refunded exactly once (one
+ * refund at the gateway, one ledger entry); nothing refunded that was not upheld.
+ */
+async function checkObjectionMoney(sys: System, examId: string, captures: { receipt: string }[]): Promise<string> {
+  const pay = checkerDb('payment');
+  const orderRows = await pay.query<{ id: string; ref: string; gateway_payment_id: string | null }>(
+    `select id, ref, gateway_payment_id from orders where exam_id = $1 and purpose = 'OBJECTION'`,
+    [examId],
+  );
+  if (orderRows.rowCount === 0) return '';
+  const objectionOfOrder = new Map(orderRows.rows.map((o) => [o.id, o.ref]));
+  const capturedPerObjection = new Map<string, number>();
+  for (const c of captures) {
+    const ref = objectionOfOrder.get(c.receipt);
+    if (ref) capturedPerObjection.set(ref, (capturedPerObjection.get(ref) ?? 0) + 1);
+  }
+  for (const [ref, n] of capturedPerObjection) invariant(n <= 1, `gateway captured ${n} payments for objection ${ref}`);
+  const dupLedger = await pay.query(
+    `select ref, kind, count(*)::int n from ledger where exam_id = $1 and kind in ('OBJECTION_CHARGE','OBJECTION_REFUND') group by 1, 2 having count(*) > 1`,
+    [examId],
+  );
+  invariant(dupLedger.rowCount === 0, `objection ledger entries repeated: ${JSON.stringify(dupLedger.rows.slice(0, 5))}`);
+
+  // Refunds still being paid must finish first (they retry on their own).
+  await waitSettled(async () => (await pay.query(`select count(*)::int n from refunds where exam_id = $1 and status = 'PENDING'`, [examId])).rows[0].n === 0, 'objection refunds still pending');
+
+  const upheld = new Set(
+    (await checkerDb('evaluation').query<{ id: string }>(`select id from objections where exam_id = $1 and status = 'UPHELD'`, [examId])).rows.map((r) => r.id),
+  );
+  const ledgerRefunds = new Set(
+    (await pay.query<{ ref: string }>(`select ref from ledger where exam_id = $1 and kind = 'OBJECTION_REFUND'`, [examId])).rows.map((r) => r.ref),
+  );
+  const paymentOf = new Map(orderRows.rows.filter((o) => o.gateway_payment_id).map((o) => [o.gateway_payment_id!, o.ref]));
+  const gatewayRefunds = (await sys.sim<{ paymentId: string; amount: number }[]>('GET', '/control/refunds')).body.filter((r) => paymentOf.has(r.paymentId));
+  const refundsPerObjection = new Map<string, number>();
+  for (const r of gatewayRefunds) {
+    const ref = paymentOf.get(r.paymentId)!;
+    refundsPerObjection.set(ref, (refundsPerObjection.get(ref) ?? 0) + 1);
+  }
+  for (const [ref, n] of refundsPerObjection) {
+    invariant(n === 1, `objection ${ref} was refunded ${n} times at the gateway`);
+    invariant(upheld.has(ref), `objection ${ref} was refunded but is not upheld`);
+  }
+  for (const id of upheld) {
+    invariant(refundsPerObjection.get(id) === 1, `upheld objection ${id} has no refund at the gateway`);
+    invariant(ledgerRefunds.has(id), `upheld objection ${id} has no refund in the ledger`);
+  }
+  invariant(ledgerRefunds.size === upheld.size, `${ledgerRefunds.size} ledger refunds for ${upheld.size} upheld objections`);
+  return `; ${capturedPerObjection.size} objection fees captured once each, ${upheld.size} upheld objections refunded exactly once`;
+}
+
+async function waitSettled(done: () => Promise<boolean>, what: string, timeoutMs = 120_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!(await done())) {
+    invariant(Date.now() < until, what);
+    await new Promise((r) => setTimeout(r, 1_000));
+  }
 }
 
 /**

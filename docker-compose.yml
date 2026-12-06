@@ -131,7 +131,7 @@ services:
   payment:
     <<: *node
     command: ["node", "services/payment/src/main.ts"]
-    environment:
+    environment: &payment-env
       <<: *node-env
       SERVICE_NAME: payment
       DATABASE_URL: postgres://payment:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/payment
@@ -139,6 +139,16 @@ services:
       PAYMENT_GATEWAY_PUBLIC_URL: ${PAYMENT_GATEWAY_PUBLIC_URL:-http://localhost:8090}
       PAYMENT_NOTIFY_URL: http://gateway:8080/api/payment/webhooks/gateway
       GATEWAY_WEBHOOK_SECRET: ${GATEWAY_WEBHOOK_SECRET:-sim-gateway-dev-secret}
+      GATEWAY_REFUND_TIMEOUT_MS: 3000
+
+  # Pays refunds for upheld objections (payment.refund); idempotent at the gateway.
+  payment-worker:
+    <<: *node
+    command: ["node", "services/payment/src/main.ts"]
+    environment:
+      <<: *payment-env
+      ROLE: worker
+      WORKER_QUEUES: payment.refund
 
   # ---------------------------------------------------------------- simulators
   sim-gateway:

@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { BUCKETS, type JobInput, type ServiceContext, type Tx, clock, emitEvent, enqueueJobs, logger, requireDb, scheduleTask, sha256Hex, uuidv7 } from '@ph/common';
 import { answerKeys, normalisationVersions, normalisedMarks, responses, scoringChunks, scoringRuns, sheetScores } from './db/schema.ts';
 import { normalise } from './domain/normalise.ts';
+import { decideObjections } from './objections.ts';
 import { type KeyEntry, scoreSheet } from './domain/score.ts';
 
 export const CHUNK_SIZE = 1_000;
@@ -29,6 +30,8 @@ export async function publishKey(
   const version = (last?.version ?? 0) + 1;
   const keyId = uuidv7();
   await tx.insert(answerKeys).values({ id: keyId, examId: input.examId, shift: input.shift, version, stage: input.stage, entries: input.entries, reason: input.reason, createdBy: input.createdBy });
+  // A final key closes the shift's objections and judges every paid one, in the same transaction.
+  if (input.stage === 'FINAL') await decideObjections(tx, input.examId, input.shift, version, input.entries);
 
   const sheetIds = (
     await tx

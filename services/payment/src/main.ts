@@ -16,8 +16,9 @@ import {
   runService,
   unauthorized,
 } from '@ph/common';
-import { feeAccounts, gatewayEvents, ledger, orders } from './db/schema.ts';
-import { type FeeSettings, RECONCILE_TASK, applyCapture, checkout, reconcileOrder, type Order } from './fees.ts';
+import { feeAccounts, gatewayEvents, ledger, objectionFees, orders, refunds } from './db/schema.ts';
+import { type FeeSettings, RECONCILE_TASK, applyCapture, checkout, objectionCheckout, reconcileOrder, type Order } from './fees.ts';
+import { payRefund, refundUpheld } from './refunds.ts';
 import { createGatewayClient } from './gateway-client.ts';
 
 /**
@@ -32,6 +33,7 @@ const extra = loadExtraConfig(
     PAYMENT_NOTIFY_URL: z.string().default('http://gateway:8080/api/payment/webhooks/gateway'),
     GATEWAY_WEBHOOK_SECRET: z.string().default('sim-gateway-dev-secret'),
     GATEWAY_CREATE_TIMEOUT_MS: z.coerce.number().int().default(3_000),
+    GATEWAY_REFUND_TIMEOUT_MS: z.coerce.number().int().default(5_000),
     EXAM_FEE_PAISE: z.coerce.number().int().default(50_000),
     ORDER_TTL_MS: z.coerce.number().int().default(15 * 60_000),
     RECONCILE_EVERY_MS: z.coerce.number().int().default(2 * 60_000),
@@ -52,6 +54,7 @@ const gateway = createGatewayClient({
   notifyUrl: extra.PAYMENT_NOTIFY_URL,
   secret: extra.GATEWAY_WEBHOOK_SECRET,
   createTimeoutMs: extra.GATEWAY_CREATE_TIMEOUT_MS,
+  refundTimeoutMs: extra.GATEWAY_REFUND_TIMEOUT_MS,
 });
 
 const callbackBody = z.object({
@@ -102,6 +105,35 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
       .where(and(eq(orders.examId, examId), eq(orders.candidateId, candidateId)))
       .orderBy(asc(orders.createdAt));
     res.json({ status: account.status, orders: list.map(orderView) });
+  });
+
+  // Objection fees: one order per objection, same safeguards as the exam fee.
+  app.post('/exams/:examId/objections/:objectionId/checkout', requireRole('candidate'), async (req: Request, res: Response) => {
+    const order = await objectionCheckout(db, gateway, settings, String(req.params.examId), principalOf(res).sub, String(req.params.objectionId));
+    res.status(order.status === 'UNKNOWN' ? 202 : 200).json(orderView(order));
+  });
+
+  app.get('/exams/:examId/objections', requireRole('candidate'), async (req: Request, res: Response) => {
+    const examId = String(req.params.examId);
+    const candidateId = principalOf(res).sub;
+    const fees = await db.select().from(objectionFees).where(and(eq(objectionFees.examId, examId), eq(objectionFees.candidateId, candidateId)));
+    const mine = await db.select().from(refunds).where(and(eq(refunds.examId, examId), eq(refunds.candidateId, candidateId)));
+    const refundOf = new Map(mine.map((r) => [r.objectionId, r]));
+    res.json(
+      fees.map((f) => {
+        const r = refundOf.get(f.objectionId);
+        return { objectionId: f.objectionId, amountPaise: f.amountPaise, status: f.status, refund: r ? { status: r.status, gatewayRefundId: r.gatewayRefundId, completedAt: r.completedAt } : null };
+      }),
+    );
+  });
+
+  app.get('/admin/exams/:examId/refunds/summary', requireRole('admin', 'finance'), async (req: Request, res: Response) => {
+    const rows = await db
+      .select({ status: refunds.status, count: sql<number>`count(*)::int`, totalPaise: sql<number>`coalesce(sum(${refunds.amountPaise}),0)::bigint`, retried: sql<number>`(count(*) filter (where ${refunds.attempts} > 1))::int` })
+      .from(refunds)
+      .where(eq(refunds.examId, String(req.params.examId)))
+      .groupBy(refunds.status);
+    res.json(rows);
   });
 
   // Gateway callbacks. Authenticated by HMAC over the exact bytes received, then applied
@@ -189,6 +221,22 @@ await runService({
           },
         });
       }
+    },
+    // An objection the candidate must pay for before it counts.
+    'evaluation.objection_created': async ({ tx, envelope, payload }) => {
+      await tx
+        .insert(objectionFees)
+        .values({ objectionId: payload.objectionId, examId: envelope.examId!, candidateId: payload.candidateId, amountPaise: payload.amountPaise, status: 'UNPAID' })
+        .onConflictDoNothing();
+    },
+    'evaluation.objection_decided': async ({ tx, envelope, payload }) => {
+      if (payload.outcome === 'UPHELD') await refundUpheld(tx, envelope.examId!, payload);
+    },
+  },
+  jobs: {
+    'payment.refund': async (job, svc) => {
+      const outcome = await payRefund(requireDb(svc), gateway, String(job.payload.refundId));
+      logger.info({ refundId: job.payload.refundId, outcome, attempt: job.attempt }, 'refund job');
     },
   },
   tasks: {

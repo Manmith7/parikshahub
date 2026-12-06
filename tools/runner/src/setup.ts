@@ -345,7 +345,7 @@ export async function examWithFinalMarks(
   examId: string,
   random: () => number,
   n: number,
-  opts: { closeShifts?: boolean; extraEligible?: number; afterAllocation?: (eligible: number) => Promise<void> } = {},
+  opts: { closeShifts?: boolean; extraEligible?: number; afterAllocation?: (eligible: number) => Promise<void>; stage?: 'PROVISIONAL' | 'FINAL' } = {},
 ): Promise<MarkedExam> {
   const { apps, eligible } = await allocatedExam(sys, examId, random, n, { extraEligible: opts.extraEligible });
   await opts.afterAllocation?.(eligible);
@@ -360,7 +360,11 @@ export async function examWithFinalMarks(
   await waitFor('every sheet accepted', async () => (await scanSummary(sys, examId)).byStatus.ACCEPTED === eligible, { timeoutMs: 600_000, intervalMs: 1_000 });
   if (opts.closeShifts !== false) await closeShifts(sys, examId);
   await waitFor('evaluation has every accepted sheet', async () => (await evaluationSummary(sys, examId)).totalResponses === eligible, { timeoutMs: 300_000, intervalMs: 1_000 });
-  for (const s of [1, 2, 3]) await publishKey(sys, examId, s, 'FINAL', truth[s]!, 'Final key');
-  await waitFor('final normalisation', async () => (await evaluationSummary(sys, examId)).normalisation?.allFinal, { timeoutMs: 300_000, intervalMs: 1_000 });
+  const stage = opts.stage ?? 'FINAL';
+  for (const s of [1, 2, 3]) await publishKey(sys, examId, s, stage, truth[s]!, stage === 'FINAL' ? 'Final key' : 'Provisional key');
+  await waitFor(`${stage.toLowerCase()} normalisation`, async () => {
+    const n = (await evaluationSummary(sys, examId)).normalisation;
+    return stage === 'FINAL' ? n?.allFinal : n?.runIds.length === 3;
+  }, { timeoutMs: 300_000, intervalMs: 1_000 });
   return { apps, eligible, roster, truth, marks };
 }
