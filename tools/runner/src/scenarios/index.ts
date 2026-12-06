@@ -5,9 +5,10 @@ import { s04 } from './s04-admitcards.ts';
 import { s05 } from './s05-photo-update.ts';
 import { s07 } from './s07-hub-upload.ts';
 import { s10 } from './s10-revised-key.ts';
+import { s12 } from './s12-result-day.ts';
 
 /** Scenarios implemented so far, in brief order. See docs/solution.md for the full table. */
-export const SCENARIOS: Scenario[] = [s01, s02, s04, s05, s07, s10];
+export const SCENARIOS: Scenario[] = [s01, s02, s04, s05, s07, s10, s12];
 
 export function findScenario(id: string): Scenario | undefined {
   return SCENARIOS.find((s) => s.id === id);

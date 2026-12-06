@@ -40,9 +40,9 @@ export const SUBSCRIPTIONS: Record<ServiceName, readonly EventType[]> = {
   admitcard: ['platform.ping', 'application.submitted', 'application.photo_updated', 'allocation.seat_assignment_changed'],
   scan: ['platform.ping', 'allocation.seat_assignment_changed'],
   evaluation: ['platform.ping', 'scan.sheet_accepted'],
-  results: ['platform.ping', 'evaluation.scoring_run_completed', 'evaluation.normalisation_computed'],
-  notification: ['platform.ping', 'ops.alert', 'admitcard.reissued'],
-  lookup: ['platform.ping', 'admitcard.status_changed'],
+  results: ['platform.ping', 'application.submitted', 'scan.shift_closed', 'evaluation.scoring_run_completed', 'evaluation.normalisation_computed'],
+  notification: ['platform.ping', 'ops.alert', 'admitcard.reissued', 'results.revision_published'],
+  lookup: ['platform.ping', 'admitcard.status_changed', 'results.revision_staged'],
 };
 
 export interface QueueDefinition {

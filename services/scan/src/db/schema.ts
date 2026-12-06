@@ -123,3 +123,15 @@ export const attendanceBatches = pgTable(
   },
   (t) => [primaryKey({ columns: [t.examId, t.centreId, t.shift, t.deviceSeq] })],
 );
+
+/** A shift is closed when every one of its sheets is decided; the accepted count is announced once. */
+export const shiftClosures = pgTable(
+  'shift_closures',
+  {
+    examId: text('exam_id').notNull(),
+    shift: integer('shift').notNull(),
+    acceptedCount: integer('accepted_count').notNull(),
+    closedAt: timestamp('closed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.examId, t.shift] })],
+);

@@ -258,6 +258,7 @@ services:
   lookup:
     <<: *node
     command: ["node", "services/lookup/src/main.ts"]
+    deploy: { replicas: 2 }
     environment:
       <<: *node-env
       SERVICE_NAME: lookup

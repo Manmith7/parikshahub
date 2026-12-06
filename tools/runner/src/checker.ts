@@ -364,3 +364,42 @@ export async function checkInvariant5(_sys: System, examId: string): Promise<Inv
   invariant(head.Metadata?.sha256 === v.sha256, `normalisation file ${v.object_key} does not match its checksum`);
   return { invariant: name, ok: true, detail: `${responses.rowCount} marks of normalisation v${v.version_no} traced to sheet images, keys and runs` };
 }
+
+/**
+ * Invariants 6 and 7: a result is published only when every sheet was scored against the
+ * final key, and a published result never changes silently. For every revision: its
+ * normalisation used only FINAL-key runs, each run scored exactly the sheets scan accepted
+ * for that shift, and the revision's file in the object store still matches its hash.
+ */
+export async function checkInvariant6(_sys: System, examId: string): Promise<InvariantReport> {
+  const name = '6/7 (published only from final keys; revisions immutable)';
+  const res = checkerDb('results');
+  const ok = await res.query(`select to_regclass('public.revisions') is not null ok`);
+  if (!ok.rows[0].ok) return { invariant: name, ok: true, detail: 'no results data' };
+  const revs = await res.query<{ rev_no: number; norm_version_id: string; content_hash: string; object_key: string; status: string }>(
+    `select rev_no, norm_version_id, content_hash, object_key, status from revisions where exam_id = $1 order by rev_no`,
+    [examId],
+  );
+  if (revs.rowCount === 0) return { invariant: name, ok: true, detail: 'no revisions for this exam' };
+  const ev = checkerDb('evaluation');
+  const accepted = await checkerDb('scan').query<{ shift: number; n: number }>(
+    `select shift, count(*)::int n from sheets where exam_id = $1 and status = 'ACCEPTED' group by 1`,
+    [examId],
+  );
+  const acceptedByShift = new Map(accepted.rows.map((r) => [r.shift, r.n]));
+  for (const r of revs.rows) {
+    const norm = await ev.query<{ all_final: boolean; run_ids: string[] }>(`select all_final, run_ids from normalisation_versions where id = $1`, [r.norm_version_id]);
+    invariant(norm.rows[0]?.all_final, `revision ${r.rev_no} uses a normalisation with a provisional key`);
+    const runs = await ev.query<{ shift: number; key_stage: string; n: number }>(
+      `select r.shift, r.key_stage, (select count(*)::int from sheet_scores s where s.run_id = r.id) n from scoring_runs r where r.id = any($1::uuid[])`,
+      [norm.rows[0]!.run_ids],
+    );
+    for (const run of runs.rows) {
+      invariant(run.key_stage === 'FINAL', `revision ${r.rev_no}: shift ${run.shift} scored against a ${run.key_stage} key`);
+      invariant(run.n === (acceptedByShift.get(run.shift) ?? 0), `revision ${r.rev_no}: shift ${run.shift} has ${run.n} scores for ${acceptedByShift.get(run.shift)} accepted sheets`);
+    }
+    const head = await s3Client().send(new HeadObjectCommand({ Bucket: 'exports', Key: r.object_key }));
+    invariant(head.Metadata?.sha256 === r.content_hash, `revision ${r.rev_no}'s file no longer matches its hash`);
+  }
+  return { invariant: name, ok: true, detail: `${revs.rowCount} revisions, each from FINAL keys with every accepted sheet scored; files match their hashes` };
+}

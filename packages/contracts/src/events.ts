@@ -177,6 +177,44 @@ export const EVENTS = {
     latest: 1,
     publish: [1],
   }),
+  'scan.shift_closed': defineEvent({
+    producer: 'scan',
+    description: 'Every sheet of a shift is decided (none received-but-unread, under review or awaiting attendance). Carries the accepted count the publication gate checks against.',
+    versions: {
+      1: z.object({
+        shift: z.number().int().min(1).max(3),
+        acceptedCount: z.number().int().nonnegative(),
+        closedAt: z.string(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'results.revision_staged': defineEvent({
+    producer: 'results',
+    description: 'A result revision passed the publication gate and is staged with its publish time. The entries are a file in the object store (claim check); lookup loads it and serves it from publishAt.',
+    versions: {
+      1: z.object({
+        revNo: z.number().int().positive(),
+        publishAt: z.string(),
+        objectKey: z.string(),
+        sha256: z.string(),
+        count: z.number().int().nonnegative(),
+        reason: z.string(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'results.revision_published': defineEvent({
+    producer: 'results',
+    description: 'A staged revision reached its publish time.',
+    versions: {
+      1: z.object({ revNo: z.number().int().positive(), publishAt: z.string(), count: z.number().int().nonnegative() }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
   'evaluation.scoring_run_completed': defineEvent({
     producer: 'evaluation',
     description: 'Every accepted sheet of a shift was scored against one answer-key version.',

@@ -1,4 +1,5 @@
 import { OPTIONS, type Option, QUESTIONS } from '@ph/omr';
+import { HubClient, prepareSheet } from '@ph/sim-scanning-hub';
 import { DISTRICTS, applicationBody } from './fixtures.ts';
 import { env } from './env.ts';
 import { expectStatus } from './http.ts';
@@ -276,4 +277,79 @@ export function candidateMarks(random: () => number, truth: string, rolls: reado
 
 export function randomKey(random: () => number): string {
   return Array.from({ length: QUESTIONS }, () => OPTIONS[Math.floor(random() * 4)]!).join('');
+}
+
+// ------------------------------------------------------------------ marks and results
+
+export async function uploadAllSheets(sys: System, examId: string, roster: readonly RosterRow[], marks: Map<string, Option[][]>): Promise<void> {
+  const districts = [...new Set(roster.map((r) => r.district))].sort();
+  let next = 0;
+  const hubWorker = async () => {
+    while (next < districts.length) {
+      const d = districts[next++]!;
+      const client = new HubClient({ baseUrl: sys.gateway, token: await hubToken(sys, Number(d.slice(1))) });
+      const sheets = roster
+        .filter((r) => r.district === d)
+        .map((r) => prepareSheet({ sheetId: sheetIdOf(r), rollNumber: r.rollNumber, centreId: r.centreId, shift: r.shift, marks: marks.get(r.rollNumber)! }));
+      const batchId = `H${d.slice(1)}-${examId}`;
+      await client.upload(examId, batchId, sheets);
+      const done = await client.complete(examId, batchId);
+      invariant(done.status === 200, `hub for ${d}: batch incomplete`);
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, hubWorker));
+}
+
+export async function closeShifts(sys: System, examId: string, shifts: number[] = [1, 2, 3]): Promise<void> {
+  const token = await sys.admin();
+  for (const s of shifts) expectStatus(await sys.api('POST', `/api/scan/admin/exams/${examId}/shifts/${s}/close`, { token }), 200);
+}
+
+export async function publishKey(sys: System, examId: string, shift: number, stage: 'PROVISIONAL' | 'FINAL', answers: string, reason: string, dropped: number[] = []) {
+  return expectStatus(
+    await sys.api<{ runId: string; version: number; sheets: number }>('POST', `/api/evaluation/admin/exams/${examId}/keys`, {
+      token: await sys.admin(),
+      body: { shift, stage, answers, dropped, reason },
+    }),
+    201,
+  );
+}
+
+export interface EvaluationSummary {
+  totalResponses: number;
+  normalisation: { versionNo: number; allFinal: boolean; runIds: string[] } | null;
+}
+
+export async function evaluationSummary(sys: System, examId: string): Promise<EvaluationSummary> {
+  return expectStatus(await sys.api<EvaluationSummary>('GET', `/api/evaluation/admin/exams/${examId}/evaluation/summary`, { token: await sys.admin() }), 200);
+}
+
+export interface MarkedExam {
+  apps: BulkApplication[];
+  eligible: number;
+  roster: RosterRow[];
+  truth: Record<number, string>;
+  marks: Map<string, Option[][]>;
+}
+
+/**
+ * The whole pipeline up to final marks: allocation, attendance, every sheet uploaded by
+ * the district hubs, shifts closed, FINAL keys for all three shifts, normalisation done.
+ */
+export async function examWithFinalMarks(sys: System, examId: string, random: () => number, n: number, opts: { closeShifts?: boolean } = {}): Promise<MarkedExam> {
+  const { apps, eligible } = await allocatedExam(sys, examId, random, n);
+  const roster = await scanRoster(sys, examId, eligible);
+  await markAttendance(sys, examId, roster);
+  const truth: Record<number, string> = { 1: randomKey(random), 2: randomKey(random), 3: randomKey(random) };
+  const marks = new Map<string, Option[][]>();
+  for (const s of [1, 2, 3]) {
+    for (const [roll, m] of candidateMarks(random, truth[s]!, roster.filter((r) => r.shift === s).map((r) => r.rollNumber))) marks.set(roll, m);
+  }
+  await uploadAllSheets(sys, examId, roster, marks);
+  await waitFor('every sheet accepted', async () => (await scanSummary(sys, examId)).byStatus.ACCEPTED === eligible, { timeoutMs: 600_000, intervalMs: 1_000 });
+  if (opts.closeShifts !== false) await closeShifts(sys, examId);
+  await waitFor('evaluation has every accepted sheet', async () => (await evaluationSummary(sys, examId)).totalResponses === eligible, { timeoutMs: 300_000, intervalMs: 1_000 });
+  for (const s of [1, 2, 3]) await publishKey(sys, examId, s, 'FINAL', truth[s]!, 'Final key');
+  await waitFor('final normalisation', async () => (await evaluationSummary(sys, examId)).normalisation?.allFinal, { timeoutMs: 300_000, intervalMs: 1_000 });
+  return { apps, eligible, roster, truth, marks };
 }

@@ -552,6 +552,9 @@ importers:
       '@aws-sdk/client-s3':
         specifier: ^3.1184.0
         version: 3.1184.0
+      '@ph/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@ph/omr':
         specifier: workspace:*
         version: link:../../packages/omr

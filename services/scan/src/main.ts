@@ -9,6 +9,7 @@ import {
   type ServiceContext,
   badRequest,
   conflict,
+  emitEvent,
   enqueueJobs,
   forbidden,
   logger,
@@ -21,7 +22,7 @@ import {
   sha256Hex,
 } from '@ph/common';
 import { rollNumber } from '@ph/contracts';
-import { attendance, attendanceBatches, batchSheets, batches, roster, sheets } from './db/schema.ts';
+import { attendance, attendanceBatches, batchSheets, batches, roster, sheets, shiftClosures } from './db/schema.ts';
 import { decide, lockSheet, readJob, redecideForRolls } from './sheets.ts';
 
 /**
@@ -265,6 +266,34 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
       return decide(tx, { ...s, ...update });
     });
     res.json({ sheetId, status });
+  });
+
+  // Close a shift: refused while any of its sheets is unread, under review or awaiting attendance.
+  app.post('/admin/exams/:examId/shifts/:shift/close', requireRole('admin'), async (req: Request, res: Response) => {
+    const examId = String(req.params.examId);
+    const shift = Number(req.params.shift);
+    if (![1, 2, 3].includes(shift)) throw badRequest('shift must be 1, 2 or 3');
+    const out = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(727400, hashtext(${examId}))`);
+      const open = await tx
+        .select({ status: sheets.status, n: sql<number>`count(*)::int` })
+        .from(sheets)
+        .where(and(eq(sheets.examId, examId), eq(sheets.shift, shift), sql`${sheets.status} in ('RECEIVED','NEEDS_REVIEW','AWAITING_ATTENDANCE')`))
+        .groupBy(sheets.status);
+      if (open.length) throw conflict('Shift has undecided sheets', Object.fromEntries(open.map((o) => [o.status, o.n])));
+      const [acc] = await tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(sheets)
+        .where(and(eq(sheets.examId, examId), eq(sheets.shift, shift), eq(sheets.status, 'ACCEPTED')));
+      const [closed] = await tx.insert(shiftClosures).values({ examId, shift, acceptedCount: acc?.n ?? 0 }).onConflictDoNothing().returning();
+      if (!closed) {
+        const [existing] = await tx.select().from(shiftClosures).where(and(eq(shiftClosures.examId, examId), eq(shiftClosures.shift, shift)));
+        return { shift, acceptedCount: existing!.acceptedCount, alreadyClosed: true };
+      }
+      await emitEvent(tx, { type: 'scan.shift_closed', examId, aggregateId: String(shift), payload: { shift, acceptedCount: closed.acceptedCount, closedAt: closed.closedAt.toISOString() } });
+      return { shift, acceptedCount: closed.acceptedCount, alreadyClosed: false };
+    });
+    res.json(out);
   });
 
   app.get('/admin/exams/:examId/scan/summary', requireRole('admin', 'helpdesk'), async (req: Request, res: Response) => {
