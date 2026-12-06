@@ -59,7 +59,7 @@ Some requirements pull against each other and some questions are left open. I co
 
 | # | Tension or open question | Decision |
 |---|---|---|
-| C1 | **IT:** the SMS vendor takes 100/s, but 9 lakh result notifications in a 30-minute window needs 500/s. SMS alone takes 2.5 h. | Channels are **planned by capacity**. Candidates opted in to WhatsApp get WhatsApp first. SMS takes what fits: rate × window × 0.9 (≈1.5 lakh in 30 min at 95/s). The rest go to WhatsApp. The other channel is the fallback for anyone not confirmed. The cost of this is in operations.md. |
+| C1 | **IT:** the SMS vendor takes 100/s, but 9 lakh result notifications in a 30-minute window needs 500/s. SMS alone takes 2.5 h. | Channels are **planned by capacity**. Candidates opted in to WhatsApp get WhatsApp first. SMS takes what fits: rate × window × 0.9 (≈1.46 lakh in 30 min at 90/s, kept under the vendor's 100/s). The rest go to WhatsApp. The other channel is the fallback for anyone not confirmed. The cost of this is in operations.md. |
 | C2 | **Chairman:** "never wrong" vs "live at the exact minute" | Correctness wins. A minute can only be scheduled after the revision is **staged and loaded** into the read model. Visibility is then a pure function of the clock in `lookup`, so everyone sees it at the same minute and no compute is needed at that moment. If the gate fails, nothing is published, and the admin sees which step failed. |
 | C3 | "By preference, then by application time" vs "accessibility must be met" vs "fair" | Two passes. Pass 1 places candidates needing a scribe, then those needing the ground floor, onto suitable seats. Pass 2 places everyone else. Within a pass: rounds by preference rank (everyone's 1st choice before anyone's 2nd), in application-time order. Others take non-ground-floor seats first, so accessible seats stay free for later moves. If all three districts are full, the candidate goes to the district with the most free seats and is flagged `outOfPreference`. |
 | C4 | "Rerun gives the same result" vs "a centre cancels 3 days before" | A rerun on the same inputs is byte-identical (output hash). A cancellation is a *new input*, and its effect is a deterministic change on top of the committed allocation. A full rerun is never used after the commit, so nobody else moves. |
@@ -270,13 +270,13 @@ Run any scenario with `docker compose --profile tools run --rm runner scenario <
 | 7 | Upload breaks halfway and resumes; a batch uploaded twice | **Pass** | The hub breaks after 59 of 120 sheets and resumes with the 61 missing. A batch is uploaded three times: 240 duplicates counted, not stored. Every sheet stored and accepted once (invariant 4). |
 | 8 | 3,000 unreadable sheets go to people | **Partial** | Low-confidence reads go to a review queue (claim with lease, reviewer page); scoring of other sheets doesn't wait; a shift closes only when its reviews are done. No scenario module at 3,000 sheets. |
 | 9 | 12,000 objections paid for; upheld refunded exactly once | **Pass** | See §6.1. |
-| 10 | Revised key changes 3 answers and drops 1 | **Pass** | Every shift-2 sheet rescored and equal to an independent recompute. Normalisation recomputed. The per-question explanation shows each change. |
-| 11 | Scoring worker crashes mid re-score | **Pass** | Chunk 1 attempted twice. The worker container restarted. 2,946 sheets match the oracle; no sheet scored twice. |
-| 12 | Results at the announced minute; lookups survive scoring down | **Pass** | The gate first refuses (shift not closed). The revision is staged and loaded. Nobody sees anything at T−1 s and everybody sees their result at T. Survival with scoring down was measured with the load test while `evaluation`, `scoring-worker` and `results` were stopped (operations.md). |
-| 13 | 9 lakh SMS at 100/s, 2% silently dropped | **Pass** (scaled) | 4,396 candidates notified in 63 s. Peak 96 SMS/s, vendor throttled 0. All 35 silently dropped SMS caught and sent on WhatsApp. Invariant 9 holds by handset logs. |
+| 10 | Revised key changes 3 answers and drops 1 | **Pass** | All 2,951 shift-2 sheets rescored, equal to an independent recompute. Shift-2 mean went from 92.76 to 90.85, and normalisation was recomputed. A sample candidate's explanation: Q10 −0.25→1.00, Q20 and Q30 1.00→−0.25, Q40 dropped 0→1.00 (raw −0.25, normalised +1.30). |
+| 11 | Scoring worker crashes mid re-score | **Pass** | Re-scoring 2,956 sheets in 3 chunks. The worker process dies on chunk 1, which is attempted twice. The run finishes, and every sheet matches the oracle; none is scored twice. |
+| 12 | Results at the announced minute; lookups survive scoring down | **Pass** | The gate first refuses (shift not closed). The revision is staged and loaded. Nobody (328 sampled) sees anything at T−2 s, and everybody sees their result at T. Survival with scoring down was measured with the load test while `evaluation`, `scoring-worker` and `results` were stopped (operations.md). |
+| 13 | 9 lakh SMS at 100/s, 2% silently dropped | **Pass** (scaled) | 4,422 candidates notified in 71 s. Peak 91 SMS/s, vendor throttled 0. All 33 silently dropped SMS caught and sent on WhatsApp. Invariant 9 holds by handset logs. |
 | 14 | Corrected revision after publication; departments notified | **Not done** | Revisions are numbered with reasons, and a staged revision can be replaced. Department delivery is not built (see §7). |
 | 15 | Attendance hours late and out of order; absent candidate's sheet flagged | **Partial** | Sheets wait for attendance and are flagged, not scored, when the candidate is ABSENT. Out-of-order device records settle by (sequence, time), and the random-sequence test exercises this. **Gap:** an ABSENT correction arriving after the sheet was accepted does not withdraw it (§7.1). No scenario module. |
-| 16 | A corrupt sheet image | **Pass** | Set aside as CORRUPT within 15 s without blocking the queue. Operator alerted. The rescan is accepted. The shift closes; the DLQ is empty. |
+| 16 | A corrupt sheet image | **Pass** | Set aside as CORRUPT in 13 s while the 1,181 sheets behind it were accepted. Operator alerted ("cannot be decoded; ask the hub to rescan it"). The rescan is accepted, the shifts close, and the DLQ is empty. |
 | 17 | An event changes shape; old and new versions side by side | **Not done** | The machinery exists (versioned schemas, routing key per version, upcast/downcast, `CONTRACT_PINS`), but no event has a v2 yet and there is no scenario. |
 | 18 | Merit list deleted and rebuilt | **Pass** | After publication the merit list is deleted (fault switch). `results` rebuilds it only from its own inbox history (applications, normalisation announcements) and the checksummed normalisation file, with the same pure ranking function. 2,950 rows rebuilt in 1.5 s, identical row for row to the list read before the delete, and the rendered file's sha256 equals the published content hash. A second rebuild changes nothing. 25 lookups during the outage all answered (read model). |
 
@@ -301,17 +301,17 @@ The runner decides each objection's expected outcome by its own rule and compare
 - each upheld objection refunded exactly once at the gateway and once in the ledger;
 - nothing else refunded.
 
-Latest run (seed 42, 252 s end to end including the exam set-up):
+Latest run (seed 42, in the full `scenario all` run):
 
 | Measure | Value |
 |---|---|
 | Objections filed | 12,000 from 6,004 candidates in 15 s |
-| Paid on time | 11,310 in 62 s, including 558 double clicks (one order each, one capture each) |
+| Paid on time | 11,310 in 53 s, including 558 double clicks (one order each, one capture each) |
 | Paid after the final key | 326 (judged on arrival) |
 | Never paid | 364 (never judged, never refunded) |
 | Upheld | 3,413, of which 114 were upheld by the later correction |
 | Rejected | 8,223 |
-| Refunds that needed a retry | 987 (lost answers and 503s). All finished 14 s after the decisions. |
+| Refunds that needed a retry | 919 (lost answers and 503s). All finished 14 s after the decisions. |
 | Money | ₹11,63,600 charged; ₹3,41,300 refunded = 3,413 × ₹100 |
 | Invariant 1 | 11,636 objection fees captured once each; 3,413 upheld objections refunded exactly once at the gateway and in the ledger |
 
@@ -358,7 +358,9 @@ I built this with Claude Code (Claude Opus) as a pair programmer.
 - **Failure injection everywhere.** Each simulator has fault switches, and scenarios kill workers mid-run.
 - **I ran every scenario in this document** and recorded the numbers from those runs. Where something is partial or missing it says so above. Generated code that failed typecheck, tests or a scenario was fixed until it passed, not bypassed.
 - **Bugs found this way during the build:**
-  - a rate limit claimed before taking the token (101 SMS/s, caught by the vendor's throttle counter);
+  - two SMS rate-limit bugs, both caught by the vendor simulator's throttle counter:
+    - a claim taken before the token;
+    - a fixed one-second counter, which let bursts either side of a second boundary exceed 100/s in the vendor's own window. It was replaced by evenly spaced global slots, run at 90/s;
   - receipt webhooks rejected because the body was parsed before the HMAC check;
   - a reissue dedupe key that collapsed to a constant (`card::v`), which would have suppressed notifications;
   - stale merit ranks after the tie rule changed;

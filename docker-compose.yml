@@ -307,7 +307,7 @@ services:
       WHATSAPP_VENDOR_URL: http://sim-whatsapp:8080
       WHATSAPP_API_KEY: ${WHATSAPP_API_KEY:-sim-whatsapp-dev-key}
       WHATSAPP_WEBHOOK_SECRET: ${WHATSAPP_WEBHOOK_SECRET:-sim-whatsapp-dev-secret}
-      SMS_RATE_PER_SECOND: "95"
+      SMS_RATE_PER_SECOND: "90" # vendor limit 100/s; the margin absorbs jitter between slot and arrival
       # Short receipt windows so the demo and scenario 13 finish in minutes (production: 600 / 900).
       SMS_RECEIPT_TIMEOUT_SECONDS: ${SMS_RECEIPT_TIMEOUT_SECONDS:-20}
       WHATSAPP_RECEIPT_TIMEOUT_SECONDS: ${WHATSAPP_RECEIPT_TIMEOUT_SECONDS:-60}

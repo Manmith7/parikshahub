@@ -166,28 +166,28 @@ The SMS vendor takes 100/s, which is 1.8 lakh in 30 minutes at best, so SMS alon
 
 | Step | Number |
 |---|---|
-| SMS budget | 95/s × 1,800 s × 0.9 ≈ **1,53,900** |
+| SMS budget | 90/s × 1,800 s × 0.9 ≈ **1,45,800** (90/s leaves headroom under the vendor's 100/s for jitter) |
 | Opted in to WhatsApp | WhatsApp first |
-| Everyone else | SMS until the budget is used, then WhatsApp: ≈ **7,46,100** on WhatsApp (≈ 415/s) |
+| Everyone else | SMS until the budget is used, then WhatsApp: ≈ **7,54,200** on WhatsApp (≈ 420/s) |
 | Silently dropped SMS (≈2%) | No receipt by the SMS deadline → sent on WhatsApp |
 | Not reached on either channel | Marked UNREACHED; a `CANDIDATES_UNREACHED` alert goes to the helpdesk list |
 
 **How the guarantee is enforced:**
 - A delivery row per (notification, channel) is unique, so a duplicate on one channel is impossible.
-- The SMS rate is a global Redis window, so adding workers never exceeds 95/s.
+- The SMS rate is enforced by Redis: sends get evenly spaced global slots, so adding workers never exceeds 90/s.
 - A vendor timeout is never re-sent on the same channel.
 
-**Measured** (scenario 13, scaled to 4,396 candidates):
+**Measured** (scenario 13, scaled to 4,422 candidates):
 
 | Measure | Value |
 |---|---|
-| All candidates notified | in 63 s |
-| Peak SMS rate | 96/s |
+| All candidates notified | in 71 s |
+| Peak SMS rate | 91/s |
 | Vendor throttled | 0 |
-| Silently dropped SMS | 35, all caught and delivered on WhatsApp |
+| Silently dropped SMS | 33, all caught and delivered on WhatsApp |
 | Same notification twice on one channel | 0 |
 
-**What breaks first.** Vendor capacity, by design. The queues absorb the backlog: deliveries wait in RabbitMQ and the database, and they are sent when a token is free. Workers only need to keep WhatsApp at about 415/s. That is 8 concurrent requests per worker and about 50 ms per call, so 2 workers are enough. Add more with `--scale notification-worker=N`.
+**What breaks first.** Vendor capacity, by design. The queues absorb the backlog: deliveries wait in RabbitMQ and the database, and they are sent when a token is free. Workers only need to keep WhatsApp at about 420/s. That is 8 concurrent requests per worker and about 50 ms per call, so 2 workers are enough. Add more with `--scale notification-worker=N`.
 
 ---
 
@@ -278,8 +278,8 @@ The logs and metrics would go to a managed stack (for example CloudWatch, or Gra
 | Object storage | ≈ 300 GB (sheets ~150 KB × 9 lakh, cards, photos), requests, egress for card downloads | ≈ $40 |
 | Load balancer, NAT, logs and metrics | | ≈ $250 |
 | **Infrastructure total** | | **≈ $2,500 / month** |
-| SMS on result day | ≈ 1.54 lakh × ~₹0.20 | ≈ ₹31,000 (≈ $370) per result day |
-| WhatsApp on result day | ≈ 7.5 lakh utility messages × ~₹0.15 | ≈ ₹1,12,000 (≈ $1,350) per result day |
+| SMS on result day | ≈ 1.46 lakh × ~₹0.20 | ≈ ₹29,000 (≈ $350) per result day |
+| WhatsApp on result day | ≈ 7.5 lakh utility messages × ~₹0.15 | ≈ ₹1,13,000 (≈ $1,360) per result day |
 | Admit-card reissue notices | a few thousand, mostly SMS | negligible |
 
 **What drives cost.** Messaging on result day costs more than half a month of infrastructure. The lever is the notification policy. It is data (`firstChannel` in `services/notification/src/delivery.ts`), and it is the trade-off in decision C1: relax the 30-minute target and more messages fit in the SMS budget, which is cheaper.

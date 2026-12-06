@@ -545,7 +545,7 @@ Jobs are enqueued through the outbox (`enqueueJobs`, `kind = 'job'`) in the tran
 | `scoring.chunk` | scoring-worker ×2 | `{ runId, chunkNo }`, up to 1000 sheets | 5s, 30s, 2m | 1 (compose) | Scores insert `ON CONFLICT (run, sheet) DO NOTHING`; the chunk is marked done once; chunks of a superseded run do nothing. |
 | `scoring.sheet` | evaluation | (declared only) | 5s, 30s, 2m | default | **Not implemented:** no producer and no handler. |
 | `payment.refund` | payment-worker | `{ refundId }`, job id = refundId | 5s, 30s, 2m, 5m | 10 (default) | The gateway idempotency key is the refund id, so a retried call returns the same refund. Marked `DONE` only once. |
-| `notify.sms` | notification-worker ×2 | `{ deliveryIds }`, up to 200 | 5s, 30s, 2m | 10 (default) | Each delivery is claimed `QUEUED → SENDING` before the vendor call. A timed-out call becomes `UNKNOWN` and is never re-sent on that channel. Global rate limit through a Redis token bucket. |
+| `notify.sms` | notification-worker ×2 | `{ deliveryIds }`, up to 200 | 5s, 30s, 2m | 10 (default) | Each delivery is claimed `QUEUED → SENDING` before the vendor call. A timed-out call becomes `UNKNOWN` and is never re-sent on that channel. Global rate limit: evenly spaced slots on Redis's clock (90/s by default). |
 | `notify.whatsapp` | notification-worker ×2 | `{ deliveryIds }`, up to 200 | 5s, 30s, 2m | 10 (default) | Same as SMS; up to 8 sends in flight per job. |
 | `results.webhook.deliver` | results | (declared only) | 5s, 30s | default | **Not implemented:** department delivery is planned (section 7). |
 

@@ -38,7 +38,7 @@ const extra = loadExtraConfig(
     WHATSAPP_VENDOR_URL: z.string().default('http://sim-whatsapp:8080'),
     WHATSAPP_API_KEY: z.string().default('sim-whatsapp-dev-key'),
     WHATSAPP_WEBHOOK_SECRET: z.string().default('sim-whatsapp-dev-secret'),
-    SMS_RATE_PER_SECOND: z.coerce.number().int().positive().default(95),
+    SMS_RATE_PER_SECOND: z.coerce.number().int().positive().default(90),
     NOTIFY_WINDOW_SECONDS: z.coerce.number().int().positive().default(1_800),
     SMS_RECEIPT_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(600),
     WHATSAPP_RECEIPT_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(900),

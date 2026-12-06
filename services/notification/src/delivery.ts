@@ -105,15 +105,24 @@ async function queueSends(tx: Tx, sends: readonly { id: string; channel: Channel
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Global SMS rate: a fixed one-second window in Redis shared by every worker replica. */
+/**
+ * Global SMS rate, shared by every worker replica: sends are given evenly spaced slots
+ * (one every 1000/rate ms, on Redis's own clock), so no one-second window, however it is
+ * aligned, sees more than the rate plus the jitter between taking a slot and reaching the
+ * vendor. A fixed per-second counter is not enough: two bursts either side of a boundary
+ * can double the rate inside the vendor's window.
+ */
+const SMS_SLOT = `
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + tonumber(t[2]) / 1000
+local nxt = tonumber(redis.call('GET', KEYS[1]) or '0')
+local slot = math.max(now, nxt)
+redis.call('SET', KEYS[1], tostring(slot + tonumber(ARGV[1])), 'PX', 60000)
+return tostring(slot - now)`;
+
 async function takeSmsToken(svc: ServiceContext, perSecond: number): Promise<void> {
-  for (;;) {
-    const second = Math.floor(Date.now() / 1000);
-    const key = `rl:sms:${second}`;
-    const [[, n]] = (await svc.redis.multi().incr(key).expire(key, 5).exec()) as [[unknown, number], unknown];
-    if (n <= perSecond) return;
-    await sleep(1_000 - (Date.now() % 1_000) + 5);
-  }
+  const waitMs = Number(await svc.redis.eval(SMS_SLOT, 1, 'rl:sms:next', String(1000 / perSecond)));
+  if (waitMs > 0) await sleep(waitMs);
 }
 
 type SendOutcome = { kind: 'accepted'; messageId: string } | { kind: 'throttled' | 'unavailable' } | { kind: 'rejected'; error: string } | { kind: 'unknown'; error: string };
