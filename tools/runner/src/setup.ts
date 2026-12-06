@@ -39,10 +39,11 @@ export interface AllocationSummary {
 
 export type BulkApplication = ReturnType<typeof applicationBody> & { candidateId: string; submittedAt: string };
 
-/** 15 active centres per district with ~8% slack overall, plus one standby centre per district. */
+/** Active centres with ~8% slack overall, plus one standby centre per district. */
 export function centresFor(n: number) {
-  const centresPerDistrict = 15;
-  const seatsPerShift = Math.max(2, Math.ceil((n * 1.08) / (DISTRICTS.length * centresPerDistrict * 3)));
+  // Full size: 15 centres per district (450). Small exams get fewer, larger centres, so most seats stay ordinary.
+  const centresPerDistrict = Math.min(15, Math.max(1, Math.floor((n * 1.08) / (DISTRICTS.length * 3 * 6))));
+  const seatsPerShift = Math.max(6, Math.ceil((n * 1.08) / (DISTRICTS.length * centresPerDistrict * 3)));
   return DISTRICTS.flatMap((d) => [
     ...Array.from({ length: centresPerDistrict }, (_, i) => ({
       centreId: `${d}-C${String(i + 1).padStart(2, '0')}`,
@@ -336,8 +337,15 @@ export interface MarkedExam {
  * The whole pipeline up to final marks: allocation, attendance, every sheet uploaded by
  * the district hubs, shifts closed, FINAL keys for all three shifts, normalisation done.
  */
-export async function examWithFinalMarks(sys: System, examId: string, random: () => number, n: number, opts: { closeShifts?: boolean } = {}): Promise<MarkedExam> {
-  const { apps, eligible } = await allocatedExam(sys, examId, random, n);
+export async function examWithFinalMarks(
+  sys: System,
+  examId: string,
+  random: () => number,
+  n: number,
+  opts: { closeShifts?: boolean; extraEligible?: number; afterAllocation?: (eligible: number) => Promise<void> } = {},
+): Promise<MarkedExam> {
+  const { apps, eligible } = await allocatedExam(sys, examId, random, n, { extraEligible: opts.extraEligible });
+  await opts.afterAllocation?.(eligible);
   const roster = await scanRoster(sys, examId, eligible);
   await markAttendance(sys, examId, roster);
   const truth: Record<number, string> = { 1: randomKey(random), 2: randomKey(random), 3: randomKey(random) };

@@ -263,6 +263,29 @@ services:
       <<: *node-env
       SERVICE_NAME: lookup
 
+  # Demo data for exam demo-2026: runs once after the platform is healthy, then exits.
+  seed:
+    image: parikshahub/app:local
+    pull_policy: never
+    restart: "no"
+    command: ["node", "tools/runner/src/seed.ts"]
+    depends_on:
+      gateway: { condition: service_healthy }
+      application: { condition: service_healthy }
+      payment: { condition: service_healthy }
+      allocation-worker: { condition: service_healthy }
+      admitcard-worker: { condition: service_healthy }
+      scan-worker: { condition: service_healthy }
+      scoring-worker: { condition: service_healthy }
+      results: { condition: service_healthy }
+      lookup: { condition: service_healthy }
+      sim-gateway: { condition: service_healthy }
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      SIM_GATEWAY_URL: http://sim-gateway:8080
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-demo-pass-2026}
+      PH_CHECKER_URL_TEMPLATE: postgres://ph_checker:${PH_CHECKER_DB_PASSWORD:-ph-dev-checker}@postgres:5432/{db}
+
   # ---------------------------------------------------------------- tests (profile: test)
   tests:
     image: parikshahub/app:local
