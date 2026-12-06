@@ -547,6 +547,16 @@ importers:
         specifier: workspace:*
         version: link:../../packages/omr
 
+  tools/load:
+    dependencies:
+      pg:
+        specifier: 'catalog:'
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 'catalog:'
+        version: 8.23.1
+
   tools/runner:
     dependencies:
       '@aws-sdk/client-s3':

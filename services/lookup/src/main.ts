@@ -40,7 +40,8 @@ const cardKey = (examId: string, candidateId: string) => `lk:card:${examId}:${ca
 const resultKey = (examId: string, roll: string) => `lk:res:${examId}:${roll}`;
 /** Per exam: revNo → publishAt (ms), for "results will be published at …". */
 const revsKey = (examId: string) => `lk:revs:${examId}`;
-const failKey = (examId: string, roll: string) => `lk:fail:${examId}:${roll}`;
+/** Wrong-DOB attempts per (roll, client IP): a guesser locks out only themselves, never the candidate. */
+const failKey = (examId: string, roll: string, ip: string) => `lk:fail:${examId}:${roll}:${ip}`;
 
 const MAX_FAILED_DOB = 10;
 
@@ -85,14 +86,15 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
       res.json({ status: 'NOT_YET_PUBLISHED', publishAt: next ? new Date(next).toISOString() : null });
       return;
     }
-    const failures = Number((await svc.redis.get(failKey(examId, body.rollNumber))) ?? 0);
-    if (failures >= MAX_FAILED_DOB) throw new HttpError(429, 'too_many_attempts', 'Too many wrong attempts for this roll number; try again later');
+    const ip = req.ip ?? 'unknown';
+    const failures = Number((await svc.redis.get(failKey(examId, body.rollNumber, ip))) ?? 0);
+    if (failures >= MAX_FAILED_DOB) throw new HttpError(429, 'too_many_attempts', 'Too many wrong attempts from this address for this roll number; try again later');
 
     const key = resultKey(examId, body.rollNumber);
     const fields = await svc.redis.hmget(key, 'dob', ...visible.map((v) => `rev:${v.rev}`));
     const expected = createHash('sha256').update(`${examId}|${body.rollNumber}|${body.dob}`).digest('hex');
     if (!fields[0] || fields[0] !== expected) {
-      await svc.redis.multi().incr(failKey(examId, body.rollNumber)).expire(failKey(examId, body.rollNumber), 900).exec();
+      await svc.redis.multi().incr(failKey(examId, body.rollNumber, ip)).expire(failKey(examId, body.rollNumber, ip), 900).exec();
       throw notFound('No result for this roll number and date of birth');
     }
     const docs = fields.slice(1).flatMap((f) => (f ? [JSON.parse(f) as ResultDoc] : []));

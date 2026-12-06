@@ -307,6 +307,34 @@ services:
       PH_CHECKER_URL_TEMPLATE: postgres://ph_checker:${PH_CHECKER_DB_PASSWORD:-ph-dev-checker}@postgres:5432/{db}
       TEST_DATABASE_URL: postgres://platform_test:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/platform_test
 
+  # Load test of result lookups (profile: load): docker compose --profile load run --rm load
+  load-prepare:
+    image: parikshahub/app:local
+    pull_policy: never
+    profiles: ["load"]
+    command: ["node", "tools/load/prepare.ts"]
+    environment:
+      LOAD_EXAM_ID: ${LOAD_EXAM_ID:-demo-2026}
+      PH_CHECKER_URL_TEMPLATE: postgres://ph_checker:${PH_CHECKER_DB_PASSWORD:-ph-dev-checker}@postgres:5432/{db}
+    user: root
+    volumes:
+      - loaddata:/load
+
+  load:
+    image: grafana/k6:latest
+    profiles: ["load"]
+    depends_on:
+      load-prepare: { condition: service_completed_successfully }
+    command: ["run", "/scripts/results-lookup.js"]
+    environment:
+      BASE_URL: http://gateway:8080
+      PEAK_RPS: ${PEAK_RPS:-1500}
+      STEP_SECONDS: ${STEP_SECONDS:-20}
+    user: root
+    volumes:
+      - loaddata:/load
+      - ./tools/load:/scripts:ro
+
   runner:
     image: parikshahub/app:local
     pull_policy: never
@@ -327,6 +355,7 @@ services:
 
 volumes:
   pgdata:
+  loaddata:
   rabbitdata:
   redisdata:
   s3data:
