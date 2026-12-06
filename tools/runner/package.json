@@ -1,0 +1,20 @@
+{
+  "name": "@ph/runner",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "scenario": "node src/cli.ts scenario"
+  },
+  "dependencies": {
+    "fast-check": "^4.11.0",
+    "pg": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/pg": "catalog:"
+  }
+}

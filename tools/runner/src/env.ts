@@ -1,0 +1,11 @@
+/**
+ * Where the running system is. Defaults work from the host against `docker compose up`;
+ * inside the compose network (tests / runner containers) the service names are used.
+ */
+export const env = {
+  gatewayUrl: process.env.GATEWAY_URL ?? 'http://localhost:8080',
+  simGatewayUrl: process.env.SIM_GATEWAY_URL ?? 'http://localhost:8090',
+  demoPassword: process.env.DEMO_PASSWORD ?? 'demo-pass-2026',
+  checkerUrlTemplate:
+    process.env.PH_CHECKER_URL_TEMPLATE ?? 'postgres://ph_checker:ph-dev-checker@localhost:55432/{db}',
+};
