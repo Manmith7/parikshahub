@@ -5,6 +5,7 @@
     "services/*/src/**/*.ts",
     "simulators/*/src/**/*.ts",
     "tools/*/src/**/*.ts",
+    "tools/*/test/**/*.ts",
     "tests/**/*.ts"
   ]
 }

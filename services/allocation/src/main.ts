@@ -18,7 +18,7 @@ import {
   uuidv7,
 } from '@ph/common';
 import { candidates, centres, feeClearances, runs } from './db/schema.ts';
-import { CancelError, cancelCentre } from './cancel.ts';
+import { CancelError, cancelCentre, placeLate } from './cancel.ts';
 import { executeRun, lockExam } from './run.ts';
 
 /**
@@ -231,12 +231,15 @@ await runService({
           set: row,
           setWhere: sql`${candidates.appVersion} < ${payload.version}`,
         });
+      await placeLate(tx, envelope.examId!, payload.candidateId);
     },
     'payment.fee_cleared': async ({ tx, envelope, payload }) => {
       await tx
         .insert(feeClearances)
         .values({ examId: envelope.examId!, candidateId: payload.candidateId, mode: payload.mode })
         .onConflictDoNothing();
+      // Cleared after the allocation was committed (e.g. a callback an hour late): seat them now.
+      await placeLate(tx, envelope.examId!, payload.candidateId);
     },
   },
   jobs: {

@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { type Tx, emitEvents, logger } from '@ph/common';
+import { type Tx, emitEvent, emitEvents, logger } from '@ph/common';
 import { centres } from './db/schema.ts';
 import { allocate } from './domain/allocate.ts';
 import { type SeatRow, lockExam, seatKey, seatPayload, toSlots } from './run.ts';
@@ -124,4 +124,64 @@ export async function cancelCentre(tx: Tx, examId: string, centreId: string): Pr
   );
   logger.info({ examId, centreId, moved: moves.length, activated, byShift }, 'centre cancelled; candidates moved');
   return { centreId, alreadyCancelled: false, moved: moves.length, activated, byShift, byPreference };
+}
+
+/**
+ * A candidate who becomes eligible after the allocation was committed (their fee callback
+ * arrived late, or their application event did) gets a seat of their own at once, by the same
+ * rules, on a free seat; nobody else moves. Without this they would hold no seat (invariant 3).
+ * If no suitable seat is free, an operator is alerted to add capacity.
+ */
+export async function placeLate(tx: Tx, examId: string, candidateId: string): Promise<'placed' | 'not-eligible' | 'not-committed' | 'has-seat' | 'no-seat'> {
+  const committed = async () => (await tx.execute(sql`select 1 from seat_assignments where exam_id = ${examId} limit 1`)).rows.length > 0;
+  if (!(await committed())) {
+    // Before the commit, a shared lock is enough and lets bulk imports run in parallel: the
+    // commit takes the exclusive lock, so it waits for this transaction and then sees its rows.
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(727100, hashtext(${examId}))`);
+    if (!(await committed())) return 'not-committed';
+    // The commit finished while we waited; retry the event, which then takes the placement path.
+    throw new Error('allocation was committed while this event was being handled; retrying');
+  }
+  await lockExam(tx, examId);
+  const has = await tx.execute(sql`select 1 from seat_assignments where exam_id = ${examId} and candidate_id = ${candidateId}`);
+  if (has.rows.length) return 'has-seat';
+  const who = await tx.execute(sql`
+    select c.candidate_id, c.submitted_at, c.district_prefs, c.needs_ground_floor, c.needs_scribe
+      from candidates c join fee_clearances f on f.exam_id = c.exam_id and f.candidate_id = c.candidate_id
+     where c.exam_id = ${examId} and c.candidate_id = ${candidateId}`);
+  const c = who.rows[0] as unknown as Omit<Affected, 'version' | 'shift'> | undefined;
+  if (!c) return 'not-eligible';
+  const freeRes = await tx.execute(sql`
+    select s.id, s.centre_id, c.name as centre_name, c.district, s.shift, s.seat_no, s.ground_floor, s.scribe_room
+      from seats s join centres c on c.exam_id = s.exam_id and c.centre_id = s.centre_id
+     where s.exam_id = ${examId} and c.status = 'ACTIVE'
+       and not exists (select 1 from seat_assignments a where a.seat_id = s.id)`);
+  const free = freeRes.rows as unknown as SeatRow[];
+  const result = allocate(
+    [{ id: c.candidate_id, submittedAt: c.submitted_at, prefs: c.district_prefs, needsGroundFloor: c.needs_ground_floor, needsScribe: c.needs_scribe }],
+    toSlots(free),
+  );
+  const a = result.assignments[0];
+  if (!a) {
+    await emitEvent(tx, {
+      type: 'ops.alert',
+      examId,
+      aggregateId: candidateId,
+      payload: { severity: 'critical', source: 'allocation', code: 'NO_SEAT_FOR_LATE_CANDIDATE', message: `No suitable free seat for late-eligible candidate ${candidateId}; add capacity`, details: { candidateId } },
+    });
+    return 'no-seat';
+  }
+  const seat = free.find((s) => s.centre_id === a.centreId && s.shift === a.shift && s.seat_no === a.seatNo)!;
+  await tx.execute(sql`
+    insert into seat_assignments (exam_id, candidate_id, seat_id, version, reason, preference_rank, run_id)
+    values (${examId}, ${candidateId}, ${Number(seat.id)}, 1, 'INITIAL', ${a.preferenceRank}, null)`);
+  await emitEvent(tx, {
+    type: 'allocation.seat_assignment_changed',
+    examId,
+    aggregateId: candidateId,
+    aggregateVersion: 1,
+    payload: { candidateId, assignmentVersion: 1, seat: seatPayload(seat), reason: 'INITIAL', urgent: true },
+  });
+  logger.info({ examId, candidateId, centreId: a.centreId, shift: a.shift }, 'late-eligible candidate placed');
+  return 'placed';
 }
