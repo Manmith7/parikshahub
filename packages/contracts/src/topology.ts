@@ -37,12 +37,12 @@ export const SUBSCRIPTIONS: Record<ServiceName, readonly EventType[]> = {
   application: ['platform.ping'],
   payment: ['platform.ping', 'application.submitted'],
   allocation: ['platform.ping', 'application.submitted', 'payment.fee_cleared'],
-  admitcard: ['platform.ping'],
+  admitcard: ['platform.ping', 'application.submitted', 'application.photo_updated', 'allocation.seat_assignment_changed'],
   scan: ['platform.ping'],
   evaluation: ['platform.ping'],
   results: ['platform.ping'],
-  notification: ['platform.ping', 'ops.alert'],
-  lookup: ['platform.ping'],
+  notification: ['platform.ping', 'ops.alert', 'admitcard.reissued'],
+  lookup: ['platform.ping', 'admitcard.status_changed'],
 };
 
 export interface QueueDefinition {
@@ -51,6 +51,8 @@ export interface QueueDefinition {
   description: string;
   /** Delays between attempts; after the last one the message goes to the DLQ. */
   backoff: readonly RetryTier[];
+  /** Messages in flight per consumer; defaults to the process's PREFETCH. */
+  prefetch?: number;
 }
 
 /**
@@ -72,6 +74,7 @@ export const QUEUES = {
     consumer: 'admitcard',
     description: 'Generate a chunk of admit cards for a release run.',
     backoff: ['5s', '30s', '2m'],
+    prefetch: 1,
   },
   'scan.read': {
     consumer: 'scan',

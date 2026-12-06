@@ -10,6 +10,7 @@
     "scenario": "node src/cli.ts scenario"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1184.0",
     "fast-check": "^4.11.0",
     "pg": "catalog:",
     "zod": "catalog:"

@@ -125,6 +125,36 @@ export const EVENTS = {
     latest: 1,
     publish: [1],
   }),
+  'admitcard.status_changed': defineEvent({
+    producer: 'admitcard',
+    description: 'A card version changed status. State-based: (version, status) only moves forward; consumers keep the latest.',
+    versions: {
+      1: z.object({
+        cardId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        version: z.number().int().positive(),
+        status: z.enum(['PENDING', 'READY', 'SUPERSEDED']),
+        centreId: z.string().nullable(),
+        shift: z.number().int().nullable(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'admitcard.reissued': defineEvent({
+    producer: 'admitcard',
+    description: 'A new card version replaced one the candidate already had (photo change, centre move). Notify once per version.',
+    versions: {
+      1: z.object({
+        cardId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        version: z.number().int().positive(),
+        reason: z.enum(['PHOTO_CHANGED', 'SEAT_CHANGED', 'DETAILS_CHANGED']),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
   'platform.ping': defineEvent({
     producer: 'gateway',
     description: 'Self-test broadcast: every subscribed service records it, proving outbox → broker → inbox and tracing.',

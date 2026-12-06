@@ -151,6 +151,11 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
         throw badRequest('Send the photo as image/jpeg or image/png');
       }
       const ext = req.header('content-type') === 'image/png' ? 'png' : 'jpg';
+      // The bytes must really be the declared image type: a card is rendered from them later.
+      const body = req.body as Buffer;
+      const looksPng = body.length > 8 && body.readUInt32BE(0) === 0x89504e47;
+      const looksJpeg = body.length > 3 && body[0] === 0xff && body[1] === 0xd8 && body[2] === 0xff;
+      if ((ext === 'png' && !looksPng) || (ext === 'jpg' && !looksJpeg)) throw badRequest('The file is not a valid PNG or JPEG image');
       const row = await db.transaction(async (tx) => {
         // Row lock: concurrent uploads get consecutive versions, never the same one.
         const [current] = await tx

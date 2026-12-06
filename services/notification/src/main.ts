@@ -1,8 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import type { Express, Request, Response } from 'express';
 import { and, desc, eq, isNull } from 'drizzle-orm';
-import { logger, notFound, principalOf, requireDb, requireRole, runService, type ServiceContext } from '@ph/common';
-import { opsAlerts } from './db/schema.ts';
+import { logger, notFound, uuidv7, principalOf, requireDb, requireRole, runService, type ServiceContext } from '@ph/common';
+import { notifications, opsAlerts } from './db/schema.ts';
 
 /**
  * notification: owns notifications, per-channel deliveries and vendor receipts (SMS, WhatsApp),
@@ -40,6 +40,20 @@ await runService({
   events: {
     'platform.ping': async ({ envelope }) => {
       logger.info({ eventId: envelope.eventId }, 'platform ping received');
+    },
+    // One notification per card version, however many times the event is redelivered.
+    'admitcard.reissued': async ({ tx, envelope, payload }) => {
+      await tx
+        .insert(notifications)
+        .values({
+          id: uuidv7(),
+          examId: envelope.examId!,
+          candidateId: payload.candidateId,
+          kind: 'ADMIT_CARD_REISSUED',
+          dedupeKey: `card::v`,
+          payload,
+        })
+        .onConflictDoNothing();
     },
     'ops.alert': async ({ tx, envelope, payload }) => {
       await tx

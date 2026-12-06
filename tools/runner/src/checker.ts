@@ -1,3 +1,4 @@
+import { HeadObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import pg from 'pg';
 import { env } from './env.ts';
 import type { System } from './system.ts';
@@ -169,4 +170,83 @@ export async function checkInvariant3(_sys: System, examId: string): Promise<Inv
   invariant(seatless.length === 0, `${seatless.length} eligible candidates have no seat, e.g. ${seatless.slice(0, 3).join(', ')}`);
   invariant(ineligible.length === 0, `${ineligible.length} ineligible candidates hold seats, e.g. ${ineligible.slice(0, 3).join(', ')}`);
   return { invariant: '3 (exactly one seat each)', ok: true, detail: `${eligible.size} eligible candidates, each with exactly one seat` };
+}
+
+let s3: S3Client | undefined;
+function s3Client(): S3Client {
+  s3 ??= new S3Client({
+    endpoint: env.s3Endpoint,
+    region: 'us-east-1',
+    forcePathStyle: true,
+    credentials: { accessKeyId: env.s3AccessKey, secretAccessKey: env.s3SecretKey },
+  });
+  return s3;
+}
+
+async function listKeys(bucket: string, prefix: string): Promise<Set<string>> {
+  const keys = new Set<string>();
+  let token: string | undefined;
+  do {
+    const page = await s3Client().send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token }));
+    for (const o of page.Contents ?? []) if (o.Key) keys.add(o.Key);
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (token);
+  return keys;
+}
+
+/**
+ * Invariant 8 (admit-card part): a replaced card is never valid. At most one current card
+ * per candidate; once generation is finished every seat holder (per allocation's own
+ * database) has exactly one READY card; every READY card's PDF is in the object store with
+ * the recorded checksum; and the store holds no PDFs that no card accounts for.
+ */
+export async function checkInvariant8(_sys: System, examId: string): Promise<InvariantReport> {
+  const cardsDb = checkerDb('admitcard');
+  const name = '8 (replaced cards are invalid; cards complete, no duplicates)';
+  const counts = await cardsDb.query<{ status: string; n: number }>(
+    `select status, count(*)::int n from cards where exam_id = $1 group by 1`,
+    [examId],
+  );
+  if (counts.rowCount === 0) return { invariant: name, ok: true, detail: 'no admit cards for this exam' };
+  const by = Object.fromEntries(counts.rows.map((r) => [r.status, r.n])) as Record<string, number>;
+
+  const doubles = await cardsDb.query(
+    `select candidate_id, count(*)::int n from cards where exam_id = $1 and status in ('PENDING','READY') group by 1 having count(*) > 1`,
+    [examId],
+  );
+  invariant(doubles.rowCount === 0, `candidates with two current cards: ${JSON.stringify(doubles.rows.slice(0, 5))}`);
+
+  const ready = await cardsDb.query<{ candidate_id: string; object_key: string; sha256: string; version: number }>(
+    `select candidate_id, object_key, sha256, version from cards where exam_id = $1 and status = 'READY'`,
+    [examId],
+  );
+  if ((by.PENDING ?? 0) === 0) {
+    const seats = await checkerDb('allocation').query<{ candidate_id: string }>(`select candidate_id from seat_assignments where exam_id = $1`, [examId]);
+    const holders = new Set(seats.rows.map((r) => r.candidate_id));
+    const withCard = new Set(ready.rows.map((r) => r.candidate_id));
+    const missing = [...holders].filter((c) => !withCard.has(c));
+    const extra = [...withCard].filter((c) => !holders.has(c));
+    invariant(missing.length === 0, `${missing.length} seat holders have no ready card, e.g. ${missing.slice(0, 3).join(', ')}`);
+    invariant(extra.length === 0, `${extra.length} cards for candidates without a seat`);
+  }
+
+  const keys = await listKeys('admit-cards', `${examId}/`);
+  const missingObjects = ready.rows.filter((r) => !keys.has(r.object_key));
+  invariant(missingObjects.length === 0, `${missingObjects.length} READY cards have no PDF in the object store`);
+  const allCards = await cardsDb.query<{ candidate_id: string; version: number }>(`select candidate_id, version from cards where exam_id = $1`, [examId]);
+  const known = new Set(allCards.rows.map((r) => `${examId}/${r.candidate_id}/v${r.version}.pdf`));
+  const strays = [...keys].filter((k) => !known.has(k));
+  invariant(strays.length === 0, `${strays.length} PDFs in the object store belong to no card`);
+
+  // Checksums: a sample of READY cards, compared with what was actually stored.
+  const sample = ready.rows.filter((_, i) => i % Math.max(1, Math.floor(ready.rows.length / 100)) === 0);
+  for (const r of sample) {
+    const head = await s3Client().send(new HeadObjectCommand({ Bucket: 'admit-cards', Key: r.object_key }));
+    invariant(head.Metadata?.sha256 === r.sha256, `PDF for ${r.candidate_id} v${r.version} does not match its recorded checksum`);
+  }
+  return {
+    invariant: name,
+    ok: true,
+    detail: `${by.READY ?? 0} ready, ${by.PENDING ?? 0} pending, ${by.SUPERSEDED ?? 0} superseded; ${keys.size} PDFs stored, ${sample.length} checksums verified`,
+  };
 }

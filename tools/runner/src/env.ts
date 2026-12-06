@@ -8,4 +8,7 @@ export const env = {
   demoPassword: process.env.DEMO_PASSWORD ?? 'demo-pass-2026',
   checkerUrlTemplate:
     process.env.PH_CHECKER_URL_TEMPLATE ?? 'postgres://ph_checker:ph-dev-checker@localhost:55432/{db}',
+  s3Endpoint: process.env.S3_ENDPOINT ?? 'http://localhost:8333',
+  s3AccessKey: process.env.S3_ACCESS_KEY ?? 'ph-dev',
+  s3SecretKey: process.env.S3_SECRET_KEY ?? 'ph-dev-secret',
 };

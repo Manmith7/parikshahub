@@ -12,9 +12,12 @@
     "@ph/contracts": "workspace:*",
     "drizzle-orm": "catalog:",
     "express": "catalog:",
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@types/express": "catalog:"
+    "@types/express": "catalog:",
+    "@types/qrcode": "^1.5.6"
   }
 }

@@ -278,8 +278,8 @@ async function startWorkers(def: ServiceDefinition, svc: ServiceContext): Promis
           throw err;
         }
       },
-      { prefetch: svc.config.PREFETCH, backoff: QUEUES[queue].backoff, redis: svc.redis },
+      { prefetch: (QUEUES[queue] as { prefetch?: number }).prefetch ?? svc.config.PREFETCH, backoff: QUEUES[queue].backoff, redis: svc.redis },
     );
-    logger.info({ queue, prefetch: svc.config.PREFETCH }, 'consuming jobs');
+    logger.info({ queue }, 'consuming jobs');
   }
 }
