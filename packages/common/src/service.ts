@@ -22,7 +22,7 @@ import { startClock } from './clock.ts';
 import { type BaseConfig, loadConfig } from './config.ts';
 import { type Database, type Tx, createDatabase, runMigrations, waitForDatabase } from './db.ts';
 import { createApp, finishApp } from './http.ts';
-import { claimInbox, claimRedisInbox } from './inbox.ts';
+import { claimInbox, claimRedisInbox, seenRedisInbox } from './inbox.ts';
 import { logger } from './logger.ts';
 import { type Relay, startOutboxRelay } from './outbox.ts';
 import { createRedis, type Redis } from './redis.ts';
@@ -230,8 +230,9 @@ async function startEventConsumers(def: ServiceDefinition, svc: ServiceContext, 
           const typed = { ...envelope, payload } as Envelope<never>;
 
           if (readModel.has(type)) {
-            if (!(await claimRedisInbox(svc.redis, def.name, envelope))) return;
+            if (await seenRedisInbox(svc.redis, def.name, envelope)) return;
             await (handler as ReadModelEventHandler<EventType>)({ envelope: typed, payload: payload as never }, svc);
+            await claimRedisInbox(svc.redis, def.name, envelope);
             return;
           }
           const db = requireDb(svc);

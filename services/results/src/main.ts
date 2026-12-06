@@ -4,6 +4,7 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   BUCKETS,
+  HttpError,
   type ServiceContext,
   conflict,
   loadExtraConfig,
@@ -18,6 +19,7 @@ import {
 import { rollNumber } from '@ph/contracts';
 import { completedRuns, meritEntries, normVersions, resultCandidates, revisions, shiftClosures } from './db/schema.ts';
 import { PUBLISH_TASK, checkGate, markPublished, stageRevision } from './publication.ts';
+import { rebuildMerit } from './rebuild.ts';
 
 /**
  * results: owns result revisions, merit lists and the publication process. It never serves
@@ -60,6 +62,20 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
       .where(and(eq(resultCandidates.examId, String(req.params.examId)), eq(resultCandidates.rollNumber, String(req.params.roll).toUpperCase())));
     if (!c) throw notFound('No candidate with that roll number');
     res.json(c);
+  });
+
+  // Scenario 18. Losing the merit list: a fault switch, only where ALLOW_FAULTS is on.
+  app.delete('/admin/exams/:examId/results/merit', requireRole('admin'), async (req: Request, res: Response) => {
+    if (!svc.config.ALLOW_FAULTS) throw new HttpError(403, 'faults_disabled', 'Fault injection is disabled (ALLOW_FAULTS=false)');
+    const gone = await db.delete(meritEntries).where(eq(meritEntries.examId, String(req.params.examId))).returning({ revNo: meritEntries.revNo });
+    logger.warn({ examId: req.params.examId, rows: gone.length }, 'merit list deleted (fault injection)');
+    res.json({ deleted: gone.length });
+  });
+
+  // Rebuild every revision's merit list from this service's own history; written back only where it matches the published hash.
+  app.post('/admin/exams/:examId/results/merit/rebuild', requireRole('admin'), async (req: Request, res: Response) => {
+    const revisionsRebuilt = await rebuildMerit(svc, String(req.params.examId));
+    res.json({ ok: revisionsRebuilt.every((r) => r.matches), revisions: revisionsRebuilt });
   });
 
   app.get('/admin/exams/:examId/results/revisions/:revNo/merit', requireRole('admin', 'helpdesk'), async (req: Request, res: Response) => {

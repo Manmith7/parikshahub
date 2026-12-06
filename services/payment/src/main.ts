@@ -10,6 +10,7 @@ import {
   loadExtraConfig,
   logger,
   notFound,
+  parseRawJson,
   principalOf,
   requireDb,
   requireRole,
@@ -143,7 +144,7 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
     if (!Buffer.isBuffer(raw) || !gateway.verifySignature(raw, req.header('x-gateway-signature'))) {
       throw unauthorized('Bad gateway signature');
     }
-    const cb = callbackBody.parse(JSON.parse(raw.toString('utf8')));
+    const cb = parseRawJson(callbackBody, raw);
     const outcome = await db.transaction(async (tx) => {
       await tx.insert(gatewayEvents).values({
         orderId: cb.receipt,

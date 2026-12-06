@@ -24,6 +24,17 @@ export const notFound = (message = 'Not found') => new HttpError(404, 'not_found
 export const conflict = (message: string, details?: unknown) => new HttpError(409, 'conflict', message, details);
 
 /** Parse and validate input; a failure becomes a 400 with the zod issues. */
+/** Parse a raw (signature-checked) body as JSON, then validate it: malformed input is a 400, not a 500. */
+export function parseRawJson<T extends z.ZodType>(schema: T, raw: Buffer): z.output<T> {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'bad_json', 'Body is not valid JSON');
+  }
+  return parseInput(schema, data);
+}
+
 export function parseInput<T extends z.ZodType>(schema: T, data: unknown): z.output<T> {
   const result = schema.safeParse(data);
   if (!result.success) {

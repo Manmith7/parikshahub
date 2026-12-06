@@ -46,6 +46,8 @@ export interface SchedulerOptions {
   db: Database;
   handlers: Record<string, TaskHandler>;
   pollMs?: number;
+  /** Due tasks run at once (default 8). */
+  concurrency?: number;
   maxAttempts?: number;
 }
 
@@ -117,6 +119,8 @@ export function startScheduler(opts: SchedulerOptions): { stop(): Promise<void> 
     });
   }
 
+  const TASK_CONCURRENCY = opts.concurrency ?? 8;
+
   async function tick(): Promise<void> {
     const horizonMs = Math.max(0, clock.maxOffsetMs());
     const candidates = await opts.db.execute<{ id: number; exam_id: string | null; due_at: Date }>(
@@ -124,11 +128,16 @@ export function startScheduler(opts: SchedulerOptions): { stop(): Promise<void> 
            where status = 'pending' and due_at <= now() + (${horizonMs} * interval '1 millisecond')
            order by due_at limit 200`,
     );
-    for (const c of candidates.rows) {
-      if (stopped) return;
-      if (new Date(c.due_at).getTime() > clock.nowMs(c.exam_id)) continue;
-      await runOne(Number(c.id));
-    }
+    // Due on their own exam's clock. Run several at once: each locks its own row (SKIP LOCKED),
+    // so a backlog (thousands of reconciliation timers after a busy hour) drains quickly and a
+    // newly due timer does not wait behind it for long.
+    const due = candidates.rows.filter((c) => new Date(c.due_at).getTime() <= clock.nowMs(c.exam_id));
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(TASK_CONCURRENCY, due.length) }, async () => {
+        while (!stopped && next < due.length) await runOne(Number(due[next++]!.id));
+      }),
+    );
   }
 
   const timer = setInterval(() => {

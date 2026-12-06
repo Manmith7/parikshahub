@@ -10,6 +10,7 @@ import {
   loadExtraConfig,
   logger,
   notFound,
+  parseRawJson,
   principalOf,
   requireDb,
   requireRole,
@@ -158,7 +159,7 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
       if (!Buffer.isBuffer(raw) || !verifySignature(settings.vendors[channel].webhookSecret, raw, req.header('x-signature'))) {
         throw new HttpError(401, 'bad_signature', 'Receipt signature does not verify');
       }
-      const body = z.object({ clientRef: z.string(), status: z.string() }).parse(JSON.parse(raw.toString('utf8')));
+      const body = parseRawJson(z.object({ clientRef: z.string(), status: z.string() }), raw);
       const known = await applyReceipt(svc, channel as Channel, body);
       res.json({ ok: true, known });
     });

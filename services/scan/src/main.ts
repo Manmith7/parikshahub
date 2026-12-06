@@ -331,7 +331,8 @@ await runService({
   name: 'scan',
   migrationsFolder: fileURLToPath(new URL('../drizzle', import.meta.url)),
   buckets: [BUCKETS.sheets],
-  rawBodyPaths: /\/sheets\/[^/]+$/,
+  // Only the hub image upload streams its body; every other route (review answers included) is JSON.
+  rawBodyPaths: /^\/hub\/exams\/[^/]+\/batches\/[^/]+\/sheets\/[^/]+$/,
   routes: registerRoutes,
   events: {
     'platform.ping': async ({ envelope }) => {

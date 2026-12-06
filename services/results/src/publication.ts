@@ -10,13 +10,53 @@ export function dobHash(examId: string, roll: string, dob: string): string {
   return createHash('sha256').update(`${examId}|${roll}|${dob}`).digest('hex');
 }
 
-interface NormLine {
+export interface NormLine {
   candidateId: string;
   shift: number;
   raw: string;
   normalised: string;
   /** Absent in files written before the tie-break was carried; treated as 0. */
   wrong?: number;
+}
+
+export interface Person {
+  rollNumber: string;
+  name: string;
+  dob: string;
+}
+
+/**
+ * Rank a normalisation file and render the published document per candidate. A pure function
+ * of its inputs: staging uses it, and so does rebuilding the merit list from history, which
+ * must reproduce the published bytes (and so the content hash) exactly.
+ */
+export function renderRevision(
+  examId: string,
+  lines: NormLine[],
+  people: Map<string, Person>,
+  meta: { revNo: number; publishAt: string; reason: string; normVersionNo: number },
+) {
+  const ranked = rankMarks(lines.map((l) => {
+    const p = people.get(l.candidateId)!;
+    return { ...l, wrong: l.wrong ?? 0, dob: p.dob, rollNumber: p.rollNumber };
+  }));
+  // The published document per candidate. The lookup service serves exactly these lines.
+  const docs = [...ranked]
+    .sort((a, b) => (a.rollNumber < b.rollNumber ? -1 : 1))
+    .map((r) => {
+      const p = people.get(r.candidateId)!;
+      return { rollNumber: r.rollNumber, dobHash: dobHash(examId, r.rollNumber, p.dob), name: p.name, shift: r.shift, raw: r.raw, normalised: r.normalised, wrong: r.wrong, rank: r.rank, of: ranked.length, revNo: meta.revNo, publishAt: meta.publishAt, reason: meta.reason, normVersionNo: meta.normVersionNo };
+    });
+  const ndjson = docs.map((d) => JSON.stringify(d)).join('\n') + '\n';
+  return { ranked, ndjson, contentHash: sha256Hex(ndjson), count: docs.length };
+}
+
+export async function insertMerit(tx: Tx, examId: string, revNo: number, ranked: ReturnType<typeof renderRevision>['ranked']): Promise<void> {
+  for (let i = 0; i < ranked.length; i += 2_000) {
+    await tx.insert(meritEntries).values(
+      ranked.slice(i, i + 2_000).map((r) => ({ examId, revNo, candidateId: r.candidateId, rollNumber: r.rollNumber, shift: r.shift, raw: r.raw, normalised: r.normalised, rank: r.rank })),
+    );
+  }
 }
 
 export interface GateReport {
@@ -85,36 +125,20 @@ export async function stageRevision(
     const [last] = await tx.select({ revNo: revisions.revNo }).from(revisions).where(eq(revisions.examId, examId)).orderBy(desc(revisions.revNo)).limit(1);
     const revNo = (last?.revNo ?? 0) + 1;
     const publishAt = input.publishAt.toISOString();
-    const ranked = rankMarks(lines.map((l) => {
-      const p = byId.get(l.candidateId)!;
-      return { ...l, wrong: l.wrong ?? 0, dob: p.dob, rollNumber: p.rollNumber };
-    }));
-    // The published document per candidate. The lookup service serves exactly these lines.
-    const docs = [...ranked]
-      .sort((a, b) => (a.rollNumber < b.rollNumber ? -1 : 1))
-      .map((r) => {
-        const p = byId.get(r.candidateId)!;
-        return { rollNumber: r.rollNumber, dobHash: dobHash(examId, r.rollNumber, p.dob), name: p.name, shift: r.shift, raw: r.raw, normalised: r.normalised, wrong: r.wrong, rank: r.rank, of: ranked.length, revNo, publishAt, reason: input.reason, normVersionNo: norm.versionNo };
-      });
-    const ndjson = docs.map((d) => JSON.stringify(d)).join('\n') + '\n';
-    const contentHash = sha256Hex(ndjson);
+    const { ranked, ndjson, contentHash, count } = renderRevision(examId, lines, byId, { revNo, publishAt, reason: input.reason, normVersionNo: norm.versionNo });
     const objectKey = `${examId}/results/rev${revNo}-${contentHash.slice(0, 12)}.ndjson`;
     await svc.storage.put(BUCKETS.exports, objectKey, Buffer.from(ndjson), 'application/x-ndjson');
 
-    await tx.insert(revisions).values({ examId, revNo, normVersionId: norm.id, normVersionNo: norm.versionNo, status: 'STAGED', publishAt: input.publishAt, reason: input.reason, contentHash, objectKey, count: docs.length, createdBy: input.createdBy });
-    for (let i = 0; i < ranked.length; i += 2_000) {
-      await tx.insert(meritEntries).values(
-        ranked.slice(i, i + 2_000).map((r) => ({ examId, revNo, candidateId: r.candidateId, rollNumber: r.rollNumber, shift: r.shift, raw: r.raw, normalised: r.normalised, rank: r.rank })),
-      );
-    }
+    await tx.insert(revisions).values({ examId, revNo, normVersionId: norm.id, normVersionNo: norm.versionNo, status: 'STAGED', publishAt: input.publishAt, reason: input.reason, contentHash, objectKey, count, createdBy: input.createdBy });
+    await insertMerit(tx, examId, revNo, ranked);
     await emitEvent(tx, {
       type: 'results.revision_staged',
       examId,
       aggregateId: String(revNo),
-      payload: { revNo, publishAt, objectKey, sha256: contentHash, count: docs.length, reason: input.reason },
+      payload: { revNo, publishAt, objectKey, sha256: contentHash, count, reason: input.reason },
     });
     await scheduleTask(tx, { kind: PUBLISH_TASK, examId, dueAt: input.publishAt, dedupeKey: `publish:${examId}:${revNo}`, payload: { examId, revNo } });
-    return { ok: true as const, revNo, count: docs.length, contentHash, publishAt };
+    return { ok: true as const, revNo, count, contentHash, publishAt };
   });
 }
 
