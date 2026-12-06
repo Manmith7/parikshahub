@@ -86,6 +86,45 @@ export const EVENTS = {
     latest: 1,
     publish: [1],
   }),
+  'allocation.seat_assignment_changed': defineEvent({
+    producer: 'allocation',
+    description:
+      'A candidate\'s seat was assigned or moved. State-based: assignmentVersion only increases; consumers keep the highest.',
+    versions: {
+      1: z.object({
+        candidateId: z.string().uuid(),
+        assignmentVersion: z.number().int().positive(),
+        seat: z.object({
+          centreId: z.string(),
+          centreName: z.string(),
+          district: z.string(),
+          shift: z.number().int().min(1).max(3),
+          seatNo: z.number().int().positive(),
+          groundFloor: z.boolean(),
+          scribeRoom: z.boolean(),
+        }),
+        reason: z.enum(['INITIAL', 'CENTRE_CANCELLED']),
+        /** Reissues must not wait behind bulk work. */
+        urgent: z.boolean(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
+  'allocation.run_committed': defineEvent({
+    producer: 'allocation',
+    description: 'An allocation run was committed: every eligible candidate now holds exactly one seat.',
+    versions: {
+      1: z.object({
+        runId: z.string().uuid(),
+        candidates: z.number().int().nonnegative(),
+        inputHash: z.string(),
+        outputHash: z.string(),
+      }),
+    },
+    latest: 1,
+    publish: [1],
+  }),
   'platform.ping': defineEvent({
     producer: 'gateway',
     description: 'Self-test broadcast: every subscribed service records it, proving outbox → broker → inbox and tracing.',

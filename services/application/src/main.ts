@@ -9,7 +9,9 @@ import {
   type ServiceContext,
   clock,
   conflict,
+  type EmitInput,
   emitEvent,
+  emitEvents,
   logger,
   notFound,
   parseInput,
@@ -67,8 +69,8 @@ function toView(r: Row) {
   };
 }
 
-async function emitSubmitted(tx: DbOrTx, r: Row): Promise<void> {
-  await emitEvent(tx, {
+function submittedEvent(r: Row): EmitInput<'application.submitted'> {
+  return {
     type: 'application.submitted',
     examId: r.examId,
     aggregateId: r.candidateId,
@@ -87,7 +89,11 @@ async function emitSubmitted(tx: DbOrTx, r: Row): Promise<void> {
       submittedAt: new Date(r.submittedAt).toISOString(),
       version: r.version,
     },
-  });
+  };
+}
+
+async function emitSubmitted(tx: DbOrTx, r: Row): Promise<void> {
+  await emitEvent(tx, submittedEvent(r));
 }
 
 function registerRoutes(app: Express, svc: ServiceContext): void {
@@ -199,7 +205,7 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
         )
         .onConflictDoNothing()
         .returning();
-      for (const r of rows) await emitSubmitted(tx, r);
+      await emitEvents(tx, rows.map(submittedEvent));
       return rows.length;
     });
     logger.info({ examId, inserted }, 'bulk applications imported');

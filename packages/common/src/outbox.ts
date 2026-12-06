@@ -43,6 +43,27 @@ function producer(): string {
  * Returns the eventId.
  */
 export async function emitEvent<E extends EventType>(tx: DbOrTx, input: EmitInput<E>): Promise<string> {
+  const [eventId] = await emitEvents(tx, [input]);
+  return eventId!;
+}
+
+/** Bulk form of emitEvent: one multi-row insert per 1,000 events (allocation commits announce lakhs). */
+export async function emitEvents<E extends EventType>(tx: DbOrTx, inputs: EmitInput<E>[]): Promise<string[]> {
+  const rows: OutboxInsert[] = [];
+  const ids: string[] = [];
+  for (const input of inputs) {
+    const built = buildEventRows(input);
+    ids.push(built.eventId);
+    rows.push(...built.rows);
+  }
+  for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
+    await tx.insert(outbox).values(rows.slice(i, i + INSERT_CHUNK));
+  }
+  if (rows.length) await tx.execute(sql`select pg_notify(${NOTIFY_CHANNEL}, '')`);
+  return ids;
+}
+
+function buildEventRows<E extends EventType>(input: EmitInput<E>): { eventId: string; rows: OutboxInsert[] } {
   const def = eventDefinition(input.type);
   const payload = parsePayload(input.type, def.latest, input.payload);
   const ctx = currentContext();
@@ -83,10 +104,7 @@ export async function emitEvent<E extends EventType>(tx: DbOrTx, input: EmitInpu
       traceId,
     };
   });
-
-  await tx.insert(outbox).values(rows);
-  await tx.execute(sql`select pg_notify(${NOTIFY_CHANNEL}, '')`);
-  return eventId;
+  return { eventId, rows };
 }
 
 export interface JobInput {

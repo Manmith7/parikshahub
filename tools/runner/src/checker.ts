@@ -84,3 +84,89 @@ export async function checkInvariant1(sys: System, examId: string): Promise<Inva
     detail: `${accounts.rowCount} fee accounts, ${[...perCandidate.values()].reduce((a, b) => a + b, 0)} gateway captures, no duplicates`,
   };
 }
+
+/**
+ * Invariant 2: no centre ever has more candidates than seats. Checked per seat (no seat
+ * twice), per centre-shift (assigned <= seat rows), no one on a cancelled centre, and every
+ * accessibility need met by a suitable seat.
+ */
+export async function checkInvariant2(_sys: System, examId: string): Promise<InvariantReport> {
+  const db = checkerDb('allocation');
+  const dupSeats = await db.query(
+    `select seat_id, count(*)::int n from seat_assignments where exam_id = $1 group by 1 having count(*) > 1`,
+    [examId],
+  );
+  invariant(dupSeats.rowCount === 0, `seats assigned twice: ${JSON.stringify(dupSeats.rows.slice(0, 5))}`);
+
+  const over = await db.query(
+    `select s.centre_id, s.shift, count(s.id)::int seats, count(a.candidate_id)::int assigned
+       from seats s left join seat_assignments a on a.seat_id = s.id
+      where s.exam_id = $1
+      group by 1, 2 having count(a.candidate_id) > count(s.id)`,
+    [examId],
+  );
+  invariant(over.rowCount === 0, `centre-shifts over capacity: ${JSON.stringify(over.rows.slice(0, 5))}`);
+
+  const misplaced = await db.query(
+    `select a.candidate_id, c.status, s.exam_id
+       from seat_assignments a
+       join seats s on s.id = a.seat_id
+       join centres c on c.exam_id = s.exam_id and c.centre_id = s.centre_id
+      where a.exam_id = $1 and (c.status = 'CANCELLED' or s.exam_id <> a.exam_id)`,
+    [examId],
+  );
+  invariant(misplaced.rowCount === 0, `candidates on cancelled centres or another exam's seats: ${JSON.stringify(misplaced.rows.slice(0, 5))}`);
+
+  const unsuitable = await db.query(
+    `select a.candidate_id, k.needs_scribe, k.needs_ground_floor, s.scribe_room, s.ground_floor
+       from seat_assignments a
+       join seats s on s.id = a.seat_id
+       join candidates k on k.exam_id = a.exam_id and k.candidate_id = a.candidate_id
+      where a.exam_id = $1
+        and ((k.needs_scribe and not s.scribe_room) or (k.needs_ground_floor and not s.ground_floor))`,
+    [examId],
+  );
+  invariant(unsuitable.rowCount === 0, `accessibility needs not met: ${JSON.stringify(unsuitable.rows.slice(0, 5))}`);
+
+  const totals = await db.query(
+    `select (select count(*)::int from seat_assignments where exam_id = $1) assigned,
+            (select count(*)::int from seats where exam_id = $1) seats`,
+    [examId],
+  );
+  const t = totals.rows[0];
+  return { invariant: '2 (no centre over capacity)', ok: true, detail: `${t.assigned} assigned on ${t.seats} seat rows; no seat twice; accessibility met` };
+}
+
+/**
+ * Invariant 3: once allocation is committed, every eligible candidate (application
+ * submitted AND fee paid or waived, read from those services' own databases) holds exactly
+ * one seat, and nobody else holds one.
+ */
+export async function checkInvariant3(_sys: System, examId: string): Promise<InvariantReport> {
+  const alloc = checkerDb('allocation');
+  const assigned = await alloc.query<{ candidate_id: string; n: number }>(
+    `select candidate_id, count(*)::int n from seat_assignments where exam_id = $1 group by 1`,
+    [examId],
+  );
+  if (assigned.rowCount === 0) {
+    return { invariant: '3 (exactly one seat each)', ok: true, detail: 'no allocation committed for this exam' };
+  }
+  for (const r of assigned.rows) invariant(r.n === 1, `candidate ${r.candidate_id} holds ${r.n} seats`);
+
+  const applied = await checkerDb('application').query<{ candidate_id: string }>(
+    `select candidate_id from applications where exam_id = $1`,
+    [examId],
+  );
+  const cleared = await checkerDb('payment').query<{ candidate_id: string }>(
+    `select candidate_id from fee_accounts where exam_id = $1 and status in ('PAID', 'WAIVED')`,
+    [examId],
+  );
+  const clearedSet = new Set(cleared.rows.map((r) => r.candidate_id));
+  const eligible = new Set(applied.rows.map((r) => r.candidate_id).filter((id) => clearedSet.has(id)));
+  const holders = new Set(assigned.rows.map((r) => r.candidate_id));
+  const seatless = [...eligible].filter((id) => !holders.has(id));
+  const ineligible = [...holders].filter((id) => !eligible.has(id));
+  invariant(seatless.length === 0, `${seatless.length} eligible candidates have no seat, e.g. ${seatless.slice(0, 3).join(', ')}`);
+  invariant(ineligible.length === 0, `${ineligible.length} ineligible candidates hold seats, e.g. ${ineligible.slice(0, 3).join(', ')}`);
+  return { invariant: '3 (exactly one seat each)', ok: true, detail: `${eligible.size} eligible candidates, each with exactly one seat` };
+}

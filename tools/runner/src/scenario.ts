@@ -1,4 +1,4 @@
-import { type InvariantReport, checkInvariant1 } from './checker.ts';
+import { type InvariantReport, checkInvariant1, checkInvariant2, checkInvariant3 } from './checker.ts';
 import { System, newExamId } from './system.ts';
 import { rng } from './util.ts';
 
@@ -30,7 +30,7 @@ export interface ScenarioResult {
 
 /** Every invariant that is implemented so far, checked against one exam after a scenario ran. */
 export async function checkAllInvariants(sys: System, examId: string): Promise<InvariantReport[]> {
-  const checks: ((s: System, e: string) => Promise<InvariantReport>)[] = [checkInvariant1];
+  const checks: ((s: System, e: string) => Promise<InvariantReport>)[] = [checkInvariant1, checkInvariant2, checkInvariant3];
   const out: InvariantReport[] = [];
   for (const check of checks) {
     try {

@@ -15,6 +15,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@types/express": "catalog:"
+    "@types/express": "catalog:",
+    "fast-check": "^4.11.0"
   }
 }

@@ -164,6 +164,17 @@ services:
       SERVICE_NAME: allocation
       DATABASE_URL: postgres://allocation:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/allocation
 
+  allocation-worker:
+    <<: *node
+    command: ["node", "services/allocation/src/main.ts"]
+    environment:
+      <<: *node-env
+      SERVICE_NAME: allocation
+      ROLE: worker
+      WORKER_QUEUES: allocation.run
+      PREFETCH: "1"
+      DATABASE_URL: postgres://allocation:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/allocation
+
   admitcard:
     <<: *node
     command: ["node", "services/admitcard/src/main.ts"]

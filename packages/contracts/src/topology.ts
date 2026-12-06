@@ -36,7 +36,7 @@ export const SUBSCRIPTIONS: Record<ServiceName, readonly EventType[]> = {
   gateway: [],
   application: ['platform.ping'],
   payment: ['platform.ping', 'application.submitted'],
-  allocation: ['platform.ping'],
+  allocation: ['platform.ping', 'application.submitted', 'payment.fee_cleared'],
   admitcard: ['platform.ping'],
   scan: ['platform.ping'],
   evaluation: ['platform.ping'],
