@@ -183,7 +183,7 @@ export async function generateCard(svc: ServiceContext, cardId: string, settings
     version: card.version,
     seat: card.seat,
     photo,
-    verifyUrl: `${settings.publicBaseUrl}/api/admitcard/public/verify/${token}`,
+    verifyUrl: `${settings.publicBaseUrl}/verify/${token}`,
   });
   const key = `${card.exam_id}/${card.candidate_id}/v${card.version}.pdf`;
   const put = await svc.storage.put(BUCKETS.admitCards, key, pdf, 'application/pdf');

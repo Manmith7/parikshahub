@@ -104,7 +104,7 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
       .from(cards)
       .where(and(eq(cards.examId, String(req.params.examId)), eq(cards.candidateId, String(req.params.candidateId))))
       .orderBy(asc(cards.version));
-    res.json(list.map((c) => ({ ...c, verifyUrl: `${extra.PUBLIC_BASE_URL}/api/admitcard/public/verify/${qrToken(extra.CARD_QR_SECRET, c.id, c.version)}` })));
+    res.json(list.map((c) => ({ ...c, verifyUrl: `${extra.PUBLIC_BASE_URL}/verify/${qrToken(extra.CARD_QR_SECRET, c.id, c.version)}` })));
   });
 
   // The candidate's own card: where it is in the queue, or a short-lived download link.

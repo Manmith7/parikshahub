@@ -16,6 +16,8 @@ export interface RawMark {
   candidateId: string;
   shift: number;
   quarters: number;
+  /** Wrong answers: carried through for the merit tie-break (fewer wrong answers ranks higher). */
+  wrong?: number;
 }
 
 export interface ShiftStats {
@@ -25,7 +27,7 @@ export interface ShiftStats {
 }
 
 export interface Normalisation {
-  marks: { candidateId: string; shift: number; raw: string; normalised: string }[];
+  marks: { candidateId: string; shift: number; raw: string; normalised: string; wrong: number }[];
   shifts: Record<number, ShiftStats>;
   overall: ShiftStats;
 }
@@ -43,7 +45,11 @@ const fmt = (d: Decimal, dp = 4) => d.toDecimalPlaces(dp, Decimal.ROUND_HALF_UP)
 export function normalise(marks: readonly RawMark[], opts: { shiftMeanOffset?: Record<number, number> } = {}): Normalisation {
   const raw = (m: RawMark) => new D(m.quarters).div(4);
   const byShift = new Map<number, Decimal[]>();
-  for (const m of marks) byShift.set(m.shift, [...(byShift.get(m.shift) ?? []), raw(m)]);
+  for (const m of marks) {
+    const list = byShift.get(m.shift);
+    if (list) list.push(raw(m));
+    else byShift.set(m.shift, [raw(m)]);
+  }
   const overall = stats(marks.map(raw));
   const shiftStats = new Map([...byShift].map(([s, v]) => [s, stats(v)]));
 
@@ -57,6 +63,7 @@ export function normalise(marks: readonly RawMark[], opts: { shiftMeanOffset?: R
       shift: m.shift,
       raw: raw(m).toFixed(2),
       normalised: overall.mean.plus(scaled).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
+      wrong: m.wrong ?? 0,
     };
   });
   return {

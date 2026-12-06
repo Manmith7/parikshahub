@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { BUCKETS, type ServiceContext, type Tx, clock, emitEvent, requireDb, scheduleTask, sha256Hex } from '@ph/common';
+import { rankMarks } from './domain/rank.ts';
 import { completedRuns, meritEntries, normVersions, resultCandidates, revisions, shiftClosures } from './db/schema.ts';
 
 export const PUBLISH_TASK = 'results.publish';
@@ -14,6 +15,8 @@ interface NormLine {
   shift: number;
   raw: string;
   normalised: string;
+  /** Absent in files written before the tie-break was carried; treated as 0. */
+  wrong?: number;
 }
 
 export interface GateReport {
@@ -61,19 +64,6 @@ export async function checkGate(tx: Tx, svc: ServiceContext, examId: string): Pr
   return { report: { ok: failures.length === 0, failures, normVersionNo: norm?.versionNo ?? null, shifts }, norm, lines };
 }
 
-/** Standard competition ranking ("1224") on normalised marks, then raw marks; roll number breaks the order only. */
-export function rankMarks<T extends { normalised: string; raw: string; rollNumber: string }>(rows: T[]): (T & { rank: number })[] {
-  const sorted = [...rows].sort(
-    (a, b) => Number(b.normalised) - Number(a.normalised) || Number(b.raw) - Number(a.raw) || (a.rollNumber < b.rollNumber ? -1 : 1),
-  );
-  let rank = 0;
-  return sorted.map((r, i) => {
-    const prev = sorted[i - 1];
-    if (!prev || prev.normalised !== r.normalised || prev.raw !== r.raw) rank = i + 1;
-    return { ...r, rank };
-  });
-}
-
 export async function stageRevision(
   svc: ServiceContext,
   examId: string,
@@ -95,13 +85,16 @@ export async function stageRevision(
     const [last] = await tx.select({ revNo: revisions.revNo }).from(revisions).where(eq(revisions.examId, examId)).orderBy(desc(revisions.revNo)).limit(1);
     const revNo = (last?.revNo ?? 0) + 1;
     const publishAt = input.publishAt.toISOString();
-    const ranked = rankMarks(lines.map((l) => ({ ...l, rollNumber: byId.get(l.candidateId)!.rollNumber })));
+    const ranked = rankMarks(lines.map((l) => {
+      const p = byId.get(l.candidateId)!;
+      return { ...l, wrong: l.wrong ?? 0, dob: p.dob, rollNumber: p.rollNumber };
+    }));
     // The published document per candidate. The lookup service serves exactly these lines.
     const docs = [...ranked]
       .sort((a, b) => (a.rollNumber < b.rollNumber ? -1 : 1))
       .map((r) => {
         const p = byId.get(r.candidateId)!;
-        return { rollNumber: r.rollNumber, dobHash: dobHash(examId, r.rollNumber, p.dob), name: p.name, shift: r.shift, raw: r.raw, normalised: r.normalised, rank: r.rank, of: ranked.length, revNo, publishAt, reason: input.reason, normVersionNo: norm.versionNo };
+        return { rollNumber: r.rollNumber, dobHash: dobHash(examId, r.rollNumber, p.dob), name: p.name, shift: r.shift, raw: r.raw, normalised: r.normalised, wrong: r.wrong, rank: r.rank, of: ranked.length, revNo, publishAt, reason: input.reason, normVersionNo: norm.versionNo };
       });
     const ndjson = docs.map((d) => JSON.stringify(d)).join('\n') + '\n';
     const contentHash = sha256Hex(ndjson);

@@ -1,4 +1,4 @@
-import { boolean, integer, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 export { inbox, outbox, scheduledTasks } from '@ph/common/schema';
 
@@ -13,7 +13,7 @@ export const resultCandidates = pgTable(
     dob: text('dob').notNull(),
     appVersion: integer('app_version').notNull(),
   },
-  (t) => [primaryKey({ columns: [t.examId, t.candidateId] })],
+  (t) => [primaryKey({ columns: [t.examId, t.candidateId] }), index('result_candidates_roll_idx').on(t.examId, t.rollNumber)],
 );
 
 /** Inputs the publication gate checks, recorded from events. */

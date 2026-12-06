@@ -8,6 +8,7 @@ import {
   conflict,
   loadExtraConfig,
   logger,
+  notFound,
   parseInput,
   principalOf,
   requireDb,
@@ -49,6 +50,16 @@ function registerRoutes(app: Express, svc: ServiceContext): void {
 
   app.get('/admin/exams/:examId/results/revisions', requireRole('admin', 'helpdesk'), async (req: Request, res: Response) => {
     res.json(await db.select().from(revisions).where(eq(revisions.examId, String(req.params.examId))).orderBy(asc(revisions.revNo)));
+  });
+
+  // Helpdesk: a caller quotes their roll number; staff need the candidate id behind it.
+  app.get('/admin/exams/:examId/candidates/by-roll/:roll', requireRole('admin', 'helpdesk', 'finance'), async (req: Request, res: Response) => {
+    const [c] = await db
+      .select({ candidateId: resultCandidates.candidateId, rollNumber: resultCandidates.rollNumber, name: resultCandidates.name })
+      .from(resultCandidates)
+      .where(and(eq(resultCandidates.examId, String(req.params.examId)), eq(resultCandidates.rollNumber, String(req.params.roll).toUpperCase())));
+    if (!c) throw notFound('No candidate with that roll number');
+    res.json(c);
   });
 
   app.get('/admin/exams/:examId/results/revisions/:revNo/merit', requireRole('admin', 'helpdesk'), async (req: Request, res: Response) => {

@@ -186,12 +186,12 @@ export async function renormaliseIn(tx: Tx, svc: ServiceContext, examId: string,
     if (prev && [...prev.runIds].sort().join() === [...runIds].sort().join() && !faults.shiftMeanOffset) return null;
 
     const scores = await tx
-      .select({ candidateId: sheetScores.candidateId, sheetId: sheetScores.sheetId, quarters: sheetScores.quarters, runId: sheetScores.runId })
+      .select({ candidateId: sheetScores.candidateId, sheetId: sheetScores.sheetId, quarters: sheetScores.quarters, wrong: sheetScores.wrong, runId: sheetScores.runId })
       .from(sheetScores)
       .where(inArray(sheetScores.runId, runIds));
     const shiftOfRun = new Map(runs.map((r) => [r.id, r.shift]));
     const result = normalise(
-      scores.map((s) => ({ candidateId: s.candidateId, shift: shiftOfRun.get(s.runId)!, quarters: s.quarters })),
+      scores.map((s) => ({ candidateId: s.candidateId, shift: shiftOfRun.get(s.runId)!, quarters: s.quarters, wrong: s.wrong })),
       { shiftMeanOffset: faults.shiftMeanOffset },
     );
     const bySheet = new Map(scores.map((s) => [s.candidateId, s]));

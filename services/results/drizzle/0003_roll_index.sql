@@ -1,0 +1,1 @@
+CREATE INDEX "result_candidates_roll_idx" ON "result_candidates" USING btree ("exam_id","roll_number");

@@ -77,7 +77,7 @@ export const s05: Scenario = {
     const [v1, v2] = history;
     invariant(v1!.status === 'SUPERSEDED' && v2!.status === 'READY', `versions are ${v1!.status}/${v2!.status}`);
     invariant(v2!.reason === 'PHOTO_CHANGED' && v2!.priority === 'URGENT', `v2 is ${v2!.reason}/${v2!.priority}`);
-    const verify = async (url: string) => (await sys.api<{ status: string }>('GET', new URL(url).pathname)).body.status;
+    const verify = async (url: string) => (await sys.api<{ status: string }>('GET', `/api/admitcard/public${new URL(url).pathname}`)).body.status;
     invariant((await verify(v1!.verifyUrl)) === 'INVALID_REPLACED', 'old card QR still verifies');
     invariant((await verify(v2!.verifyUrl)) === 'VALID', 'new card QR does not verify');
 
