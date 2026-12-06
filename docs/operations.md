@@ -8,7 +8,7 @@ This document covers:
 
 All numbers come from runs of this repository, unless they are marked as an estimate.
 
-**Measurement setup.** Unless stated otherwise, measurements are from one laptop (Apple silicon, 10 cores, Docker Desktop with 8 CPUs / 16 GB for containers). Every service, worker, simulator, data store and the load generator share that one machine, so these are floor numbers, not ceilings.
+**Measurement setup.** Unless stated otherwise, measurements are from one laptop (Apple silicon, 10 cores, 16 GB memory, Docker Desktop). Every service, worker, simulator, data store and the load generator share that one machine, so these are floor numbers, not ceilings.
 
 ---
 
@@ -28,7 +28,20 @@ The whole platform is one `docker compose` project (see the README for one-comma
 
 ### 1.2 Public deployment
 
-LIVE_URL_SECTION
+**Not deployed.** There is no public URL in this submission: I ran out of time to provision a host. Everything in this document was measured on a local `docker compose` stack.
+
+Deploying the same stack to one VM takes these steps:
+1. **Host.** 4+ vCPU and 16 GB, with Docker installed.
+2. **Code.** `git clone`, then `cp .env.example .env` and set:
+   - every password and secret;
+   - `PUBLIC_BASE_URL` (the address QR codes point to);
+   - `S3_PUBLIC_ENDPOINT` (the address in presigned download URLs);
+   - `PAYMENT_GATEWAY_PUBLIC_URL`.
+3. **Start.** `docker compose up -d --build`.
+4. **TLS.** Put a TLS reverse proxy (for example Caddy) in front of port 8080, plus 8333 (object-store downloads) and 8090 (the simulated checkout page).
+5. **Firewall.** Close every other port.
+
+The seed creates the demo data and a login for each role on first start.
 
 ### 1.3 Configuration and secrets
 
