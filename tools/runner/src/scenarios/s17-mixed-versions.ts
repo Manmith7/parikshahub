@@ -99,10 +99,16 @@ export const s17: Scenario = {
     invariant(total(cardApplied) === eligible + out.moved, `admitcard applied ${JSON.stringify(cardApplied)} for ${eligible + out.moved} events`);
 
     // Nothing dead-lettered; the v2 copies for the old consumer wait for its upgrade.
-    const end = await queues();
+    // Queue depths come from the broker's management stats, which refresh every few seconds.
+    let end = await queues();
+    let waiting = 0;
+    await waitFor('v2 copies visible on scan\'s v2 queue', async () => {
+      end = await queues();
+      waiting = (q(end, `scan.${TYPE}.v2`)?.messages ?? 0) - scanV2Before;
+      return waiting >= out.moved;
+    }, { timeoutMs: 30_000, intervalMs: 1_000 }).catch(() => undefined);
     const newDlq = end.filter((r) => r.name.endsWith('.dlq') && r.messages > (dlqBefore.get(r.name) ?? 0));
     invariant(newDlq.length === 0, `messages dead-lettered: ${JSON.stringify(newDlq)}`);
-    const waiting = (q(end, `scan.${TYPE}.v2`)?.messages ?? 0) - scanV2Before;
     invariant(waiting === out.moved, `scan's v2 queue should hold the ${out.moved} new copies, holds ${waiting}`);
 
     log('old and new versions side by side; nothing broke', {
