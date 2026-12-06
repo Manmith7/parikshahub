@@ -403,3 +403,56 @@ export async function checkInvariant6(_sys: System, examId: string): Promise<Inv
   }
   return { invariant: name, ok: true, detail: `${revs.rowCount} revisions, each from FINAL keys with every accepted sheet scored; files match their hashes` };
 }
+
+interface HandsetView {
+  received: number;
+  sends: number;
+  dropped: number;
+}
+
+/**
+ * Invariant 9: every candidate in a published result is notified on at least one channel,
+ * and nobody gets the same notification twice on the same channel. "Reached" and
+ * "twice" are judged by the vendor simulators' handset logs (what phones actually got),
+ * not by our own delivery table.
+ */
+export async function checkInvariant9(sys: System, examId: string): Promise<InvariantReport> {
+  const name = '9 (every candidate notified, never twice on a channel)';
+  const res = checkerDb('results');
+  const published = await res.query<{ rev_no: number; count: number }>(`select rev_no, count from revisions where exam_id = $1 and status = 'PUBLISHED' order by rev_no`, [examId]);
+  if (published.rowCount === 0) return { invariant: name, ok: true, detail: 'no published result for this exam' };
+  const db = checkerDb('notification');
+  // Delivery is eventual (receipts, then fallbacks): wait until nothing is pending, up to a limit.
+  const deadline = Date.now() + 300_000;
+  for (;;) {
+    const p = await db.query<{ n: number }>(`select count(*)::int n from notifications where exam_id = $1 and status = 'PENDING'`, [examId]);
+    const planned = await db.query<{ n: number }>(`select count(*)::int n from result_revisions where exam_id = $1 and planned_at is not null`, [examId]);
+    if (p.rows[0]!.n === 0 && planned.rows[0]!.n >= published.rowCount!) break;
+    invariant(Date.now() < deadline, `${p.rows[0]!.n} notifications still pending after 5 minutes`);
+    await new Promise((r) => setTimeout(r, 2_000));
+  }
+  const first = published.rows[0]!;
+  const notes = await db.query<{ id: string; candidate_id: string; status: string }>(
+    `select id, candidate_id, status from notifications where exam_id = $1 and dedupe_key like $2`,
+    [examId, `result:${examId}:rev${first.rev_no}:%`],
+  );
+  invariant(notes.rowCount === first.count, `revision ${first.rev_no} has ${first.count} candidates but ${notes.rowCount} result notifications`);
+  invariant(new Set(notes.rows.map((n) => n.candidate_id)).size === notes.rowCount, 'a candidate has two notifications for the same revision');
+  const allNotes = await db.query<{ id: string }>(`select id from notifications where exam_id = $1`, [examId]);
+  const tags = allNotes.rows.map((n) => n.id);
+  const sms = expectOk(await sys.vendor<Record<string, HandsetView>>('sms', 'POST', '/control/handset', { tags }));
+  const wa = expectOk(await sys.vendor<Record<string, HandsetView>>('whatsapp', 'POST', '/control/handset', { tags }));
+  const twice = tags.filter((t) => (sms[t]?.received ?? 0) > 1 || (wa[t]?.received ?? 0) > 1 || (sms[t]?.sends ?? 0) > 1 || (wa[t]?.sends ?? 0) > 1);
+  invariant(twice.length === 0, `${twice.length} notifications were sent twice on one channel, e.g. ${twice.slice(0, 3).join(', ')}`);
+  const unreached = notes.rows.filter((n) => (sms[n.id]?.received ?? 0) + (wa[n.id]?.received ?? 0) === 0);
+  invariant(unreached.length === 0, `${unreached.length} candidates never received their result notification on any channel`);
+  const claimed = notes.rows.filter((n) => n.status !== 'DELIVERED');
+  invariant(claimed.length === 0, `${claimed.length} notifications are not marked delivered although phones got them`);
+  const dropped = notes.rows.filter((n) => (sms[n.id]?.dropped ?? 0) > 0).length;
+  return { invariant: name, ok: true, detail: `${notes.rowCount} candidates reached; ${dropped} silently dropped SMS were caught and re-sent on WhatsApp; no duplicates on any channel` };
+}
+
+function expectOk<T>(r: { status: number; body: T }): T {
+  invariant(r.status === 200, `vendor simulator answered ${r.status}`);
+  return r.body;
+}

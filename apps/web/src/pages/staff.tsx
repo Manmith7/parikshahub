@@ -214,6 +214,7 @@ export function HelpdeskPage() {
   const fee = useLoad(() => (id ? maybe<{ account: Record<string, unknown> | null; orders: unknown[] }>(`/api/payment${ex}/candidates/${id}/fee`) : Promise.resolve(null)), [id, examId]);
   const cards = useLoad(() => (id ? maybe<Record<string, unknown>[]>(`/api/admitcard${ex}/candidates/${id}/admitcards`) : Promise.resolve(null)), [id, examId]);
   const marks = useLoad(() => (id ? maybe<Explain>(`/api/evaluation${ex}/candidates/${id}/marks`) : Promise.resolve(null)), [id, examId]);
+  const notes = useLoad(() => (id ? maybe<Record<string, unknown>[]>(`/api/notification${ex}/candidates/${id}/notifications`) : Promise.resolve(null)), [id, examId]);
 
   return (
     <div className="page">
@@ -261,6 +262,10 @@ export function HelpdeskPage() {
             <Card title="Admit card versions" wide>
               <ErrorNote error={cards.error} />
               <DataView data={cards.data?.map((c) => ({ version: c.version, status: c.status, reason: c.reason, priority: c.priority, createdAt: c.createdAt, readyAt: c.readyAt, verify: c.verifyUrl }))} empty="No admit cards" />
+            </Card>
+            <Card title="Notifications sent" wide>
+              <ErrorNote error={notes.error} />
+              <DataView data={notes.data?.map((x) => ({ kind: x.kind, status: x.status, deliveredVia: x.deliveredVia, deliveredAt: x.deliveredAt, sends: (x.sends as { channel: string; status: string }[]).map((s) => `${s.channel} ${s.status}`).join(' → ') }))} empty="No notifications" />
             </Card>
             <Card title="Marks and why they changed" wide>
               <ErrorNote error={marks.error} />

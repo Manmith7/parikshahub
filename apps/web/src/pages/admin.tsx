@@ -63,6 +63,11 @@ export function AdminPage() {
   const gate = useLoad(() => api<Gate>('GET', `/api/results${ex}/results/gate`), [examId], refresh);
   const revs = useLoad(() => api<Revision[]>('GET', `/api/results${ex}/results/revisions`), [examId], refresh);
   const clock = useLoad(() => api<{ now: string; offsetMs: number }>('GET', `/api/admin/clock/${examId}`), [examId], 1_000);
+  const notes = useLoad(
+    () => api<{ notifications: { kind: string; status: string; via: string | null; count: number }[]; deliveries: { channel: string; status: string; count: number }[] }>('GET', `/api/notification${ex}/notifications/summary`),
+    [examId],
+    refresh,
+  );
   const [publishAt, setPublishAt] = useState('');
 
   const a = alloc.data;
@@ -185,6 +190,14 @@ export function AdminPage() {
           </div>
           <h3>Revisions</h3>
           <DataView data={revs.data} columns={['revNo', 'status', 'publishAt', 'publishedAt', 'reason', 'count', 'normVersionNo']} empty="No revisions yet" />
+        </Card>
+
+        <Card title="Notifications">
+          <ErrorNote error={notes.error} />
+          <DataView data={notes.data?.notifications} columns={['kind', 'status', 'via', 'count']} empty="No notifications yet" />
+          <h3>Sends by channel</h3>
+          <DataView data={notes.data?.deliveries} columns={['channel', 'status', 'count']} empty="Nothing sent yet" />
+          <p className="muted small">SMS without a receipt in time is presumed dropped and the candidate is reached on WhatsApp; nobody gets the same notification twice on a channel.</p>
         </Card>
 
         <Card title="Fee ledger">

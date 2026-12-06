@@ -5,6 +5,8 @@
 export const env = {
   gatewayUrl: process.env.GATEWAY_URL ?? 'http://localhost:8080',
   simGatewayUrl: process.env.SIM_GATEWAY_URL ?? 'http://localhost:8090',
+  simSmsUrl: process.env.SIM_SMS_URL ?? 'http://localhost:8091',
+  simWhatsappUrl: process.env.SIM_WHATSAPP_URL ?? 'http://localhost:8092',
   demoPassword: process.env.DEMO_PASSWORD ?? 'demo-pass-2026',
   checkerUrlTemplate:
     process.env.PH_CHECKER_URL_TEMPLATE ?? 'postgres://ph_checker:ph-dev-checker@localhost:55432/{db}',

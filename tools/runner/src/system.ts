@@ -40,6 +40,11 @@ export class System {
   sim<T = unknown>(method: string, path: string, body?: unknown): Promise<HttpResult<T>> {
     return call<T>(this.simGateway, method, path, { body });
   }
+
+  /** The SMS or WhatsApp vendor simulator's control plane. */
+  vendor<T = unknown>(channel: 'sms' | 'whatsapp', method: string, path: string, body?: unknown): Promise<HttpResult<T>> {
+    return call<T>(channel === 'sms' ? env.simSmsUrl : env.simWhatsappUrl, method, path, { body, timeoutMs: 60_000 });
+  }
 }
 
 /** A fresh exam id per run, so scenarios never collide with each other or with demo data. */
