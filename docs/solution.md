@@ -275,7 +275,7 @@ Run any scenario with `docker compose --profile tools run --rm runner scenario <
 | 12 | Results at the announced minute; lookups survive scoring down | **Pass** | The gate first refuses (shift not closed). The revision is staged and loaded. Nobody sees anything at T−1 s and everybody sees their result at T. Survival with scoring down was measured with the load test while `evaluation`, `scoring-worker` and `results` were stopped (operations.md). |
 | 13 | 9 lakh SMS at 100/s, 2% silently dropped | **Pass** (scaled) | 4,396 candidates notified in 63 s. Peak 96 SMS/s, vendor throttled 0. All 35 silently dropped SMS caught and sent on WhatsApp. Invariant 9 holds by handset logs. |
 | 14 | Corrected revision after publication; departments notified | **Not done** | Revisions are numbered with reasons, and a staged revision can be replaced. Department delivery is not built (see §7). |
-| 15 | Attendance hours late and out of order; absent candidate's sheet flagged | **Partial** | Out-of-order device sequences and absent marking are exercised by the random-sequence test (invariant 4). Sheets of absent candidates are flagged and not scored. No scenario module for "hours late". |
+| 15 | Attendance hours late and out of order; absent candidate's sheet flagged | **Partial** | Sheets wait for attendance and are flagged, not scored, when the candidate is ABSENT. Out-of-order device records settle by (sequence, time), and the random-sequence test exercises this. **Gap:** an ABSENT correction arriving after the sheet was accepted does not withdraw it (§7.1). No scenario module. |
 | 16 | A corrupt sheet image | **Pass** | Set aside as CORRUPT within 15 s without blocking the queue. Operator alerted. The rescan is accepted. The shift closes; the DLQ is empty. |
 | 17 | An event changes shape; old and new versions side by side | **Not done** | The machinery exists (versioned schemas, routing key per version, upcast/downcast, `CONTRACT_PINS`), but no event has a v2 yet and there is no scenario. |
 | 18 | Merit list deleted and rebuilt | **Pass** | After publication the merit list is deleted (fault switch). `results` rebuilds it only from its own inbox history (applications, normalisation announcements) and the checksummed normalisation file, with the same pure ranking function. 2,950 rows rebuilt in 1.5 s, identical row for row to the list read before the delete, and the rendered file's sha256 equals the published content hash. A second rebuild changes nothing. 25 lookups during the outage all answered (read model). |
@@ -321,23 +321,28 @@ Latest run (seed 42, 252 s end to end including the exam set-up):
 
 Honest list, roughly by importance.
 
-1. **Department delivery is not built** (selection to posts, signed webhooks, pull feed, department simulator). This also leaves scenario 14 incomplete. The planned contract is in events.md and openapi.yaml (marked planned).
-2. **Scenario 17 is not built.** The versioning machinery exists (versioned schemas, a routing key per version, upcast/downcast, `CONTRACT_PINS`), but no event has a v2 and no scenario runs two builds side by side.
-3. **No application closing window.** Applications are accepted until allocation; a late one is placed on a free seat or raises an alert.
-4. **Sheets accepted after a scoring run was cut** are not added to that run (the `scoring.sheet` queue is declared but unused). The shift gate makes this safe: a shift can't close while sheets are pending, and a later key version rescores everything. But a late sheet after closure needs a new key version to be scored.
-5. **The provisional result isn't shown to candidates.** The C7 default allows showing their own provisional raw marks; only the explanation after the final key is built.
-6. **Old exams created before a contract change** can dead-letter events their consumers now expect (for example notifications planned for revisions of exams seeded before the notification service subscribed). A fresh stack has none.
-7. **The outbox and inbox tables are never pruned.** Production needs a retention job after archiving.
-8. **Not deployed at a public URL.** The stack runs from a fresh clone with one command. operations.md §1.2 lists the deployment steps.
-9. **Test-only switches** (`ALLOW_CLOCK_CONTROL`, `ALLOW_FAULTS`, admin-issued test candidate tokens) default to on, so scenarios can run against any environment. A real deployment turns them off.
-10. **Single Postgres, RabbitMQ and Redis nodes** in compose. operations.md describes the production shape.
-11. **Smaller gaps found in review:**
+1. **A late ABSENT correction does not withdraw an already accepted sheet (bug).**
+   - *What works:* attendance is last-writer-wins by (device sequence, time), so records arriving out of order settle correctly. A sheet waits (AWAITING_ATTENDANCE) until its candidate has any mark.
+   - *The bug:* if the first record says PRESENT and the sheet is accepted, a later correction to ABSENT only updates the attendance row. The sheet stays accepted and scored.
+   - *The fix* (designed, not built): hold acceptance until the centre-shift attendance is closed by the device's final sequence number with no gaps, and on a change after acceptance, withdraw the sheet (`scan.sheet_withdrawn`) so evaluation drops its scores.
+   - This is why scenario 15 is only partial.
+2. **Department delivery is not built** (selection to posts, signed webhooks, pull feed, department simulator). This also leaves scenario 14 incomplete. The planned contract is in events.md and openapi.yaml (marked planned).
+3. **Scenario 17 is not built.** The versioning machinery exists (versioned schemas, a routing key per version, upcast/downcast, `CONTRACT_PINS`), but no event has a v2 and no scenario runs two builds side by side.
+4. **No application closing window.** Applications are accepted until allocation; a late one is placed on a free seat or raises an alert.
+5. **Sheets accepted after a scoring run was cut** are not added to that run (the `scoring.sheet` queue is declared but unused). The shift gate makes this safe: a shift can't close while sheets are pending, and a later key version rescores everything. But a late sheet after closure needs a new key version to be scored.
+6. **The provisional result isn't shown to candidates.** The C7 default allows showing their own provisional raw marks; only the explanation after the final key is built.
+7. **Old exams created before a contract change** can dead-letter events their consumers now expect (for example notifications planned for revisions of exams seeded before the notification service subscribed). A fresh stack has none.
+8. **The outbox and inbox tables are never pruned.** Production needs a retention job after archiving.
+9. **Not deployed at a public URL.** The stack runs from a fresh clone with one command. operations.md §1.2 lists the deployment steps.
+10. **Test-only switches** (`ALLOW_CLOCK_CONTROL`, `ALLOW_FAULTS`, admin-issued test candidate tokens) default to on, so scenarios can run against any environment. A real deployment turns them off.
+11. **Single Postgres, RabbitMQ and Redis nodes** in compose. operations.md describes the production shape.
+12. **Smaller gaps found in review:**
     - An event of an unknown version goes to the DLQ with an alert; there is no separate "parked" queue.
     - There is no DLQ replay tool (replay by hand through the RabbitMQ UI).
     - A durable timer that fails 10 times is marked failed without an alert.
     - The `FEE_DOUBLE_CAPTURE` alert is published from inside the transaction, so it could fire for a transaction that then rolls back. The ledger row is still correct.
     - `payment.refund_completed` and `allocation.run_committed` have no consumer yet.
-12. **Scale.** Scenarios run at 1% scale by default (`SCENARIO_SCALE`). The allocator is proven at full scale in memory. The DB-backed paths have been run up to the sizes listed above, not at 9 lakh.
+13. **Scale.** Scenarios run at 1% scale by default (`SCENARIO_SCALE`). The allocator is proven at full scale in memory. The DB-backed paths have been run up to the sizes listed above, not at 9 lakh.
 
 ---
 

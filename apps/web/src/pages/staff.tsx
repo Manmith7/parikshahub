@@ -488,7 +488,7 @@ export function HubPage() {
             Sheets are uploaded by the hub's scanning station, not from this page: it opens a batch with a manifest (sheet id + SHA-256 of each image), uploads each image, and
             completes the batch. Interrupted uploads resume from the missing list; re-sending a sheet is harmless.
           </p>
-          <pre className="code">node simulators/scanning-hub/src/cli.ts --exam {examId} --hub {Number((session?.user.hubId ?? 'H01').slice(1))} --shift 1</pre>
+          <pre className="code">docker compose --profile tools run --rm --entrypoint node runner simulators/scanning-hub/src/cli.ts --exam {examId} --hub {Number((session?.user.hubId ?? 'H01').slice(1))} --shift 1</pre>
         </Card>
         <Card title="Batch status">
           <form

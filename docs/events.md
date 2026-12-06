@@ -108,21 +108,36 @@ Mechanics in the code:
 - **Payload that fails its schema, or an unknown version** on a queue: `PermanentError`. The message goes straight to the DLQ with an `ops.alert` (see section 6). PLAN.md describes a separate `<queue>.parked` queue for unknown versions. **That queue is not implemented.**
 - **Copies for a version a consumer does not read yet** (e.g. it is pinned to v1) wait in that consumer's `.v2` queue. When the consumer is upgraded, it drains the queue and its inbox skips copies it already applied through v1.
 
-### Example: shipping `allocation.seat_assignment_changed` v2
+### Worked example (built): `allocation.seat_assignment_changed` v2
 
-Suppose `urgent: boolean` becomes `priority: 'URGENT' | 'BULK'`.
+v2 replaced the boolean `urgent` with `priority: 'URGENT' | 'NORMAL'`. This is a breaking change: a v1 reader would not find `urgent`.
 
-1. **Contracts.** Add the v2 schema, plus `upcast: { 1: (p) => ({ …p, priority: p.urgent ? 'URGENT' : 'BULK' }) }` and `downcast: { 2: (p) => ({ …p, urgent: p.priority === 'URGENT' }) }`. Set `latest: 2` and `publish: [1, 2]`.
-2. **Deploy the producer (allocation).** `emitEvent` validates against v2 and writes two outbox rows: one on `…changed.v1` (downcast) and one on `…changed.v2`. Both have the same `eventId`. The `admitcard.…v2` and `scan.…v2` queues are declared at boot.
-3. **Consumers that have not migrated.** Run them with `CONTRACT_PINS=allocation.seat_assignment_changed@1`. They read only the v1 queue, and their v2 queue fills up in the meantime.
-4. **Migrate each consumer.** Remove the pin and update the handler to read `priority`. The consumer reads both queues: v1 copies are upcast, and the second copy of each event is skipped by the inbox.
-5. **Close the window.** When no process is pinned to v1, set `publish: [2]`. Keep the v1 schema and its upcaster so history can still be replayed. The now-empty `.v1` queues stay declared while v1 is in `versions`.
+1. **Contracts** (`packages/contracts/src/events.ts`):
+   - The v2 schema is v1 without `urgent`, plus `priority`.
+   - `upcast[1]` maps `urgent` → `priority`, and `downcast[2]` maps it back.
+   - `latest: 2`, `publish: [1, 2]`.
+   - A unit test checks the round trip (`events.test.ts`).
+2. **Producer.** `allocation` builds v2 payloads. `emitEvent` validates against v2 and writes two outbox rows with the same `eventId`: the downcast v1 copy on `…changed.v1` and the v2 copy on `…changed.v2`. The `admitcard.…v2` and `scan.…v2` queues are declared at boot.
+3. **Old builds next to new ones.** `CONTRACT_PINS=allocation.seat_assignment_changed@1` makes a process behave like a build that only knows v1:
+   - as a **producer**, it publishes v1 only, so new consumers must upcast its events;
+   - as a **consumer**, it reads only the v1 queue, and its v2 queue fills up in the meantime.
+
+   `compose.mixed-versions.yml` runs `allocation-worker` (the bulk commit) and `scan` this way, while `allocation` (api) and `admitcard` run the new build.
+4. **Scenario 17 checks the mixed fleet:**
+   - bulk events go out as v1 only, and cancellation moves as v1 + v2;
+   - admit cards are generated (from upcast v1) and reissued;
+   - the old `scan` keeps its roster right from v1;
+   - each consumer applied each event exactly once;
+   - nothing went to a DLQ;
+   - the v2 copies wait in `scan…v2` for scan's upgrade.
+5. **Upgrade a consumer.** Remove the pin (`docker compose up -d scan`). It reads both queues, drains the waiting v2 copies, and its inbox skips the ones it already applied through v1.
+6. **Close the window.** When no process is pinned to v1, set `publish: [2]`. Keep the v1 schema and its upcaster so history can still be replayed.
 
 ---
 
 ## 4. Event catalogue
 
-All events are at **v1** (`latest: 1`, `publish: [1]`). Routing key `<type>.v1`; consumer queue `<consumer>.<type>.v1`.
+Every event is at **v1** (`latest: 1`, `publish: [1]`), except `allocation.seat_assignment_changed`, which is at **v2** and still publishes v1 (`publish: [1, 2]`). Routing key `<type>.v<N>`; consumer queue `<consumer>.<type>.v<N>`.
 
 Summary:
 
@@ -245,15 +260,15 @@ Summary:
 
 **Consumers:** none.
 
-### `allocation.seat_assignment_changed` v1
+### `allocation.seat_assignment_changed` v2 (v1 still published)
 
 - **Producer:** allocation. Emitted in three cases:
 
-  | Case | `reason` | `assignmentVersion` | `urgent` |
+  | Case | `reason` | `assignmentVersion` | v2 `priority` (v1 `urgent`) |
   |---|---|---|---|
-  | Allocation run commit (one event per candidate, multi-row outbox insert) | `INITIAL` | 1 | false |
-  | Late-eligible candidate placed after the commit | `INITIAL` | 1 | true |
-  | Centre cancellation (one event per moved candidate) | `CENTRE_CANCELLED` | previous + 1 | true |
+  | Allocation run commit (one event per candidate, multi-row outbox insert) | `INITIAL` | 1 | `NORMAL` (false) |
+  | Late-eligible candidate placed after the commit | `INITIAL` | 1 | `URGENT` (true) |
+  | Centre cancellation (one event per moved candidate) | `CENTRE_CANCELLED` | previous + 1 | `URGENT` (true) |
 
 - **Envelope:** `aggregateId` = candidateId, `aggregateVersion` = `assignmentVersion`.
 - **Kind:** state-based; consumers keep the highest `assignmentVersion`.
@@ -270,7 +285,8 @@ Summary:
 | `seat.groundFloor` | boolean | Ground-floor seat |
 | `seat.scribeRoom` | boolean | Scribe room |
 | `reason` | `INITIAL` \| `CENTRE_CANCELLED` | Why it changed |
-| `urgent` | boolean | Reissues must not wait behind bulk work |
+| `priority` (v2) | `URGENT` \| `NORMAL` | Reissues must not wait behind bulk work |
+| `urgent` (v1 only) | boolean | The same, in v1: `priority === 'URGENT'` |
 
 | Consumer | What it does |
 |---|---|

@@ -141,13 +141,19 @@ Simulator faults are switched at run time. The runner does this for each scenari
 | Payment gateway (`:8090`) | `POST /control` | `createDelayMs`, `callbackCopies`, `holdLastCallback`, `staleStatus`, `refundDelayMs`, `refundLostResponseRate`, `refundErrorRate` |
 | SMS and WhatsApp vendors | `POST /control` on `sim-sms` / `sim-whatsapp` | `ratePerSecond`, `dropRate`, `failRate`, `receiptDelayMs`, `slowRate`, `down` |
 
-The scanning hub runs from the command line:
+The scanning-hub simulator uploads generated answer sheets for one district and shift, with faults:
 
 ```bash
-node simulators/scanning-hub/src/cli.ts --exam <id> --hub 1 --shift 1
+docker compose --profile tools run --rm --entrypoint node runner simulators/scanning-hub/src/cli.ts \
+  --exam demo-2026 --hub 1 --shift 1 --abort-at 0.5 --duplicate --smudge 0.05 --corrupt 1
 ```
 
-It accepts break-off and resume options.
+| Option | Effect |
+|---|---|
+| `--abort-at` | break the upload off partway, then resume it |
+| `--duplicate` | upload the batch twice |
+| `--smudge` | share of sheets the machine can't read, which go to human review |
+| `--corrupt` | number of corrupt images |
 
 Move an exam's clock (admin; enabled by `ALLOW_CLOCK_CONTROL`):
 
