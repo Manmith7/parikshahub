@@ -1,0 +1,21 @@
+CREATE TABLE "applications" (
+	"exam_id" text NOT NULL,
+	"candidate_id" uuid NOT NULL,
+	"application_id" uuid NOT NULL,
+	"name" text NOT NULL,
+	"dob" date NOT NULL,
+	"phone" text NOT NULL,
+	"whatsapp_opt_in" boolean DEFAULT false NOT NULL,
+	"district_prefs" text[] NOT NULL,
+	"needs_ground_floor" boolean DEFAULT false NOT NULL,
+	"needs_scribe" boolean DEFAULT false NOT NULL,
+	"dept_prefs" text[] NOT NULL,
+	"fee_waiver" boolean DEFAULT false NOT NULL,
+	"submitted_at" timestamp with time zone NOT NULL,
+	"version" integer DEFAULT 1 NOT NULL,
+	"photo_key" text,
+	"photo_sha256" text,
+	"photo_version" integer DEFAULT 0 NOT NULL,
+	CONSTRAINT "applications_exam_id_candidate_id_pk" PRIMARY KEY("exam_id","candidate_id"),
+	CONSTRAINT "applications_application_id_unique" UNIQUE("application_id")
+);
