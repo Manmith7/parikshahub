@@ -10,11 +10,14 @@
   "dependencies": {
     "@ph/common": "workspace:*",
     "@ph/contracts": "workspace:*",
+    "@ph/omr": "workspace:*",
+    "decimal.js": "^10.6.0",
     "drizzle-orm": "catalog:",
     "express": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@types/express": "catalog:"
+    "@types/express": "catalog:",
+    "fast-check": "^4.11.0"
   }
 }

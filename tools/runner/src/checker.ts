@@ -311,3 +311,56 @@ export async function checkInvariant4(_sys: System, examId: string): Promise<Inv
   }
   return { invariant: name, ok: true, detail: `${total.rows[0]!.n} sheets, ${acceptedSet.size} accepted, ${stored.size} images stored${evalDetail}` };
 }
+
+/**
+ * Invariant 5: every mark traces back to its sheet image, the answer-key version and the
+ * normalisation that produced it. Walks the chain for every mark of the latest normalisation:
+ * normalised mark → scoring run (DONE, key version exists) → sheet score → response (image
+ * key + checksum) → scan's sheet (same checksum, ACCEPTED) → image in the object store;
+ * and the normalisation file in the object store matches its recorded checksum.
+ */
+export async function checkInvariant5(_sys: System, examId: string): Promise<InvariantReport> {
+  const name = '5 (every mark traces to sheet, key and normalisation)';
+  const ev = checkerDb('evaluation');
+  const exists = await ev.query(`select to_regclass('public.normalisation_versions') is not null ok`);
+  if (!exists.rows[0].ok) return { invariant: name, ok: true, detail: 'no evaluation data' };
+  const latest = await ev.query<{ id: string; version_no: number; object_key: string; sha256: string; count: number }>(
+    `select id, version_no, object_key, sha256, count from normalisation_versions where exam_id = $1 order by version_no desc limit 1`,
+    [examId],
+  );
+  const v = latest.rows[0];
+  if (!v) return { invariant: name, ok: true, detail: 'no marks for this exam' };
+
+  const broken = await ev.query(
+    `select m.candidate_id, m.sheet_id,
+            r.id is null as no_run, k.id is null as no_key, s.sheet_id is null as no_score, p.sheet_id is null as no_response
+       from normalised_marks m
+       left join scoring_runs r on r.id = m.run_id and r.status in ('DONE', 'SUPERSEDED')
+       left join answer_keys k on k.id = r.key_id
+       left join sheet_scores s on s.run_id = m.run_id and s.sheet_id = m.sheet_id and s.candidate_id = m.candidate_id
+       left join responses p on p.exam_id = $2 and p.sheet_id = m.sheet_id and p.candidate_id = m.candidate_id
+      where m.norm_id = $1 and (r.id is null or k.id is null or s.sheet_id is null or p.sheet_id is null)`,
+    [v.id, examId],
+  );
+  invariant(broken.rowCount === 0, `${broken.rowCount} marks with a broken chain, e.g. ${JSON.stringify(broken.rows.slice(0, 3))}`);
+  invariant(Number(v.count) === Number((await ev.query(`select count(*)::int n from normalised_marks where norm_id = $1`, [v.id])).rows[0].n), 'normalisation count differs from its marks');
+
+  const responses = await ev.query<{ sheet_id: string; image_key: string; image_sha256: string }>(
+    `select p.sheet_id, p.image_key, p.image_sha256 from normalised_marks m join responses p on p.exam_id = $2 and p.sheet_id = m.sheet_id where m.norm_id = $1`,
+    [v.id, examId],
+  );
+  const scanSheets = await checkerDb('scan').query<{ sheet_id: string; sha256: string; status: string }>(
+    `select sheet_id, sha256, status from sheets where exam_id = $1`,
+    [examId],
+  );
+  const bySheet = new Map(scanSheets.rows.map((s) => [s.sheet_id, s]));
+  const images = await listKeys('sheets', `${examId}/`);
+  for (const r of responses.rows) {
+    const s = bySheet.get(r.sheet_id);
+    invariant(s && s.sha256 === r.image_sha256 && s.status === 'ACCEPTED', `mark for sheet ${r.sheet_id} does not match scan's accepted sheet`);
+    invariant(images.has(r.image_key), `image ${r.image_key} for sheet ${r.sheet_id} is not in the object store`);
+  }
+  const head = await s3Client().send(new HeadObjectCommand({ Bucket: 'exports', Key: v.object_key }));
+  invariant(head.Metadata?.sha256 === v.sha256, `normalisation file ${v.object_key} does not match its checksum`);
+  return { invariant: name, ok: true, detail: `${responses.rowCount} marks of normalisation v${v.version_no} traced to sheet images, keys and runs` };
+}

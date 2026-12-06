@@ -227,6 +227,18 @@ services:
       SERVICE_NAME: evaluation
       DATABASE_URL: postgres://evaluation:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/evaluation
 
+  scoring-worker:
+    <<: *node
+    command: ["node", "services/evaluation/src/main.ts"]
+    deploy: { replicas: 2 }
+    environment:
+      <<: *node-env
+      SERVICE_NAME: evaluation
+      ROLE: worker
+      WORKER_QUEUES: scoring.chunk
+      PREFETCH: "1"
+      DATABASE_URL: postgres://evaluation:${PH_SERVICE_DB_PASSWORD:-ph-dev-service}@postgres:5432/evaluation
+
   results:
     <<: *node
     command: ["node", "services/results/src/main.ts"]
